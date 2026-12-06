@@ -1028,7 +1028,12 @@ static int setup_sce(AACDecContext *ac, SingleChannelElement *sce,
 {
     AACUsacElemData *ue = &sce->ue;
     IndividualChannelStream *ics = &sce->ics;
-    const int sampling_index = ac->oc[1].m4ac.sampling_index;
+    int sampling_index = ac->oc[1].m4ac.sampling_index;
+
+    /* The 768-sample USAC transform uses the scale-factor-band tables for
+     * the equivalent 1024-sample rate (4/3 of the temporal core rate). */
+    if (usac->core_frame_len == 768)
+        sampling_index = ff_aac_sample_rate_idx(ac->oc[1].m4ac.sample_rate * 4 / 3);
 
     /* Setup window parameters */
     ics->prev_num_window_groups = FFMAX(ics->num_window_groups, 1);

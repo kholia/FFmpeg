@@ -1151,7 +1151,7 @@ static int decode_audio_specific_config_gb(AACDecContext *ac,
         return AVERROR_INVALIDDATA;
     }
 
-    if (m4ac->sampling_index > 12) {
+    if (m4ac->sampling_index > 12 && m4ac->object_type != AOT_USAC) {
         av_log(avctx, AV_LOG_ERROR,
                "invalid sampling rate index %d\n",
                m4ac->sampling_index);
