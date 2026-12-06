@@ -28,6 +28,11 @@ int ff_aac_parse_fac_data(AACUsacElemData *ce, GetBitContext *gb,
                           int use_gain, int len);
 
 int ff_aac_ldp_parse_channel_stream(AACDecContext *ac, AACUSACConfig *usac,
-                                    AACUsacElemData *ce, GetBitContext *gb);
+                                    SingleChannelElement *sce,
+                                    GetBitContext *gb, int indep_flag);
+
+void ff_aac_ldp_synthesize_channel_stream(AACDecContext *ac,
+                                           AACUSACConfig *usac,
+                                           SingleChannelElement *sce);
 
 #endif /* AVCODEC_AAC_AACDEC_LPD_H */

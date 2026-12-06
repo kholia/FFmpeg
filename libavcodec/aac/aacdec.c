@@ -1273,6 +1273,14 @@ static av_cold int decode_close(AVCodecContext *avctx)
     av_tx_uninit(&ac->mdct960);
     av_tx_uninit(&ac->mdct1024);
     av_tx_uninit(&ac->mdct_ltp);
+    av_tx_uninit(&ac->tcx_fft48);
+    av_tx_uninit(&ac->tcx_fft64);
+    av_tx_uninit(&ac->tcx_fft96);
+    av_tx_uninit(&ac->tcx_fft128);
+    av_tx_uninit(&ac->tcx_fft192);
+    av_tx_uninit(&ac->tcx_fft256);
+    av_tx_uninit(&ac->tcx_fft384);
+    av_tx_uninit(&ac->tcx_fft512);
 
     // Compiler will optimize this branch away.
     if (ac->is_fixed)
@@ -1314,6 +1322,20 @@ static av_cold int init_dsp(AVCodecContext *avctx)
     ret = av_tx_init(&ac->mdct_ltp, &ac->mdct_ltp_fn, tx_type, 0, 1024, scalep, 0);
     if (ret < 0)
         return ret;
+
+#define TCX_FFT_INIT(s, fn, len)                                             \
+    ret = av_tx_init(&s, &fn, AV_TX_FLOAT_FFT, 0, len, NULL, AV_TX_INPLACE); \
+    if (ret < 0)                                                             \
+        return ret
+    TCX_FFT_INIT(ac->tcx_fft48,  ac->tcx_fft48_fn,   48);
+    TCX_FFT_INIT(ac->tcx_fft64,  ac->tcx_fft64_fn,   64);
+    TCX_FFT_INIT(ac->tcx_fft96,  ac->tcx_fft96_fn,   96);
+    TCX_FFT_INIT(ac->tcx_fft128, ac->tcx_fft128_fn, 128);
+    TCX_FFT_INIT(ac->tcx_fft192, ac->tcx_fft192_fn, 192);
+    TCX_FFT_INIT(ac->tcx_fft256, ac->tcx_fft256_fn, 256);
+    TCX_FFT_INIT(ac->tcx_fft384, ac->tcx_fft384_fn, 384);
+    TCX_FFT_INIT(ac->tcx_fft512, ac->tcx_fft512_fn, 512);
+#undef TCX_FFT_INIT
 
     return 0;
 }

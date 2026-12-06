@@ -536,10 +536,17 @@ int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc)
 
                 memset(ue, 0, sizeof(*ue));
 
-                if (!ch)
-                    ue->noise.seed = 0x3039;
-                else
-                    che->ch[1].ue.noise.seed = 0x10932;
+                /* ISO/IEC 23003-3 initializes the LPD line spectral
+                 * frequencies to a stable, evenly spaced vector.  Leaving
+                 * this history zeroed makes the first independent LPD frame
+                 * synthesize through a degenerate all-poles filter whenever
+                 * core_mode_last signals an LPD predecessor. */
+                for (int k = 0; k < 16; k++)
+                    ue->ldp.lsf_prev[k] = 375.0f * (k + 1);
+                ue->ldp.last_lpd_mode = -1;
+
+                if (j)
+                    ue->noise.seed = 0x10932;
             }
         }
     }
@@ -842,9 +849,10 @@ static int decode_usac_scale_factors(AACDecContext *ac,
  *
  * @return  Returns error status. 0 - OK, !0 - error
  */
-static int decode_spectrum_ac(AACDecContext *s, float coef[1024],
-                              GetBitContext *gb, AACArithState *state,
-                              int reset, uint16_t len, uint16_t N)
+int ff_aac_usac_decode_spectrum(AACDecContext *s, float coef[1024],
+                                GetBitContext *gb, AACArithState *state,
+                                int reset, uint16_t len, uint16_t N,
+                                int dequantize)
 {
     AACArith ac;
     int i, a, b;
@@ -905,9 +913,9 @@ static int decode_spectrum_ac(AACDecContext *s, float coef[1024],
             b = (b << 1) | ((r >> 1) & 1);
         }
 
-        /* Dequantize coeffs here */
-        coef[2*i + 0] = a * cbrt(a);
-        coef[2*i + 1] = b * cbrt(b);
+        /* TCX uses the quantized coefficients directly. */
+        coef[2*i + 0] = dequantize ? a * cbrt(a) : a;
+        coef[2*i + 1] = dequantize ? b * cbrt(b) : b;
         ff_aac_ac_update_context(state, i, a, b);
     }
 
@@ -1798,11 +1806,11 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
         AACUsacElemData *ue = &sce->ue;
 
         if (ue->core_mode) { /* lpd_channel_stream */
-            ret = ff_aac_ldp_parse_channel_stream(ac, usac, ue, gb);
+            ret = ff_aac_ldp_parse_channel_stream(ac, usac, sce, gb,
+                                                  indep_flag);
             if (ret < 0)
                 return ret;
-            avpriv_report_missing_feature(ac->avctx, "AAC USAC LPD");
-            return AVERROR_PATCHWELCOME;
+            continue;
         }
 
         if ((core_nb_channels == 1) ||
@@ -1872,8 +1880,10 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
             else
                 N = usac->core_frame_len;
 
-            ret = decode_spectrum_ac(ac, sce->coeffs + win*128, gb, &ue->ac,
-                                     arith_reset_flag && (win == 0), lg, N);
+            ret = ff_aac_usac_decode_spectrum(ac, sce->coeffs + win*128, gb,
+                                              &ue->ac,
+                                              arith_reset_flag && (win == 0),
+                                              lg, N, 1);
             if (ret < 0)
                 return ret;
         }
@@ -1905,6 +1915,14 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
         if (ret < 0)
             return ret;
     }
+
+    /* Do not advance LPD synthesis/overlap history until every later syntax
+     * element in this AU has parsed successfully.  This matches FDK's
+     * CAacDecoder_DecodeFrame ordering: bitstream parsing first, channel
+     * rendering only after frameOK remains true. */
+    for (int ch = 0; ch < core_nb_channels; ch++)
+        if (che->ch[ch].ue.core_mode)
+            ff_aac_ldp_synthesize_channel_stream(ac, usac, &che->ch[ch]);
 
     spectrum_decode(ac, usac, che, core_nb_channels);
 

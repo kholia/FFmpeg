@@ -152,6 +152,39 @@ typedef struct AACUsacElemData {
         uint8_t core_mode_last : 1;
         uint8_t fac_data_present : 1;
 
+        uint8_t mode[4];
+        uint8_t tcx_noise_factor[4];
+        uint8_t tcx_global_gain[4];
+        uint8_t acelp_mean_energy[4];
+        uint8_t acelp_ltp_filtering[16];
+        uint8_t acelp_gain[16];
+        uint16_t acelp_pitch[16];
+        uint16_t acelp_codebook[16][8];
+        int32_t lpc_indices[110];
+        int nb_lpc_indices;
+        float lsf[5][16];
+        float lsf_prev[16];
+
+        /* USAC LPD works with a synthesis delay of frame_length / 2 - 64.
+         * Keeping the maximum delay here also makes the preceding TCX
+         * samples available to the FAC and ACELP state conversion at a
+         * packet boundary. */
+        float synthesis_history[448];
+
+        /* Last two LP filters used by the preceding LPD division.  FAC uses
+         * both filters when it converts the past synthesis into ACELP's
+         * adaptive-codebook domain. */
+        float acelp_lpc_prev[2][17];
+
+        float acelp_excitation[320];
+        float acelp_synthesis[16];
+        float acelp_deemphasis;
+        float acelp_gain_threshold;
+        float fac_gain;
+        float fac_fd_data[32];
+
+        AACUsacFacData fac[4];
+
         int last_lpd_mode;
     } ldp;
 
@@ -548,6 +581,14 @@ struct AACDecContext {
     AVTXContext *mdct960;
     AVTXContext *mdct1024;
     AVTXContext *mdct_ltp;
+    AVTXContext *tcx_fft48;
+    AVTXContext *tcx_fft64;
+    AVTXContext *tcx_fft96;
+    AVTXContext *tcx_fft128;
+    AVTXContext *tcx_fft192;
+    AVTXContext *tcx_fft256;
+    AVTXContext *tcx_fft384;
+    AVTXContext *tcx_fft512;
 
     av_tx_fn mdct96_fn;
     av_tx_fn mdct120_fn;
@@ -558,6 +599,14 @@ struct AACDecContext {
     av_tx_fn mdct960_fn;
     av_tx_fn mdct1024_fn;
     av_tx_fn mdct_ltp_fn;
+    av_tx_fn tcx_fft48_fn;
+    av_tx_fn tcx_fft64_fn;
+    av_tx_fn tcx_fft96_fn;
+    av_tx_fn tcx_fft128_fn;
+    av_tx_fn tcx_fft192_fn;
+    av_tx_fn tcx_fft256_fn;
+    av_tx_fn tcx_fft384_fn;
+    av_tx_fn tcx_fft512_fn;
     union {
         AVFixedDSPContext *RENAME_FIXED(fdsp);
         AVFloatDSPContext *fdsp;
