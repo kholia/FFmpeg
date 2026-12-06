@@ -78,7 +78,7 @@ static void ps_hybrid_analysis_c(INTFLOAT (*restrict out)[2],
 }
 
 static void ps_hybrid_analysis_ileave_c(INTFLOAT (*restrict out)[32][2],
-                                        INTFLOAT L[2][38][64],
+                                        INTFLOAT L[2][70][64],
                                         int i, int len)
 {
     for (; i < 64; i++) {
@@ -89,7 +89,7 @@ static void ps_hybrid_analysis_ileave_c(INTFLOAT (*restrict out)[32][2],
     }
 }
 
-static void ps_hybrid_synthesis_deint_c(INTFLOAT out[2][38][64],
+static void ps_hybrid_synthesis_deint_c(INTFLOAT out[2][70][64],
                                         INTFLOAT (*restrict in)[32][2],
                                         int i, int len)
 {

@@ -282,7 +282,7 @@ endfunc
 function ff_sbr_hf_g_filt_neon, export=1
         sxtw            x3, w3
         sxtw            x4, w4
-        mov             x5, #40*2*4
+        mov             x5, #78*2*4
         add             x1, x1, x4, lsl #3
 1:      ld1             {v0.2s}, [x1], x5
         ld1             {v1.s}[0], [x2], #4

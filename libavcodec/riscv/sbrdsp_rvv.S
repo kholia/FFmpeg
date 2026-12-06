@@ -213,7 +213,7 @@ endfunc
 
 func ff_sbr_hf_g_filt_rvv, zve32f, zba
         lpad    0
-        li      t1, 40 * 2 * 4
+        li      t1, 78 * 2 * 4
         sh3add  a1, a4, a1
 1:
         vsetvli t0, a3, e32, m4, ta, ma

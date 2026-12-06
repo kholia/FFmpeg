@@ -152,14 +152,60 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
  */
 static void sbr_hf_inverse_filter(SBRDSPContext *dsp,
                                   float (*alpha0)[2], float (*alpha1)[2],
-                                  const float X_low[32][40][2], int k0)
+                                  const float X_low[32][78][2], int k0,
+                                  int time_step)
 {
     int k;
     for (k = 0; k < k0; k++) {
         LOCAL_ALIGNED_16(float, phi, [3], [2][2]);
         float dk;
 
-        dsp->autocorrelate(X_low[k], phi);
+        if (time_step == 4) {
+            float real_sum2 = X_low[k][0][0] * X_low[k][2][0] +
+                              X_low[k][0][1] * X_low[k][2][1];
+            float imag_sum2 = X_low[k][0][0] * X_low[k][2][1] -
+                              X_low[k][0][1] * X_low[k][2][0];
+            float real_sum1 = 0.0f;
+            float imag_sum1 = 0.0f;
+            float real_sum0 = 0.0f;
+
+            /* 4:1 USAC eSBR uses a 76-sample covariance window.  The two
+             * predictor taps make the corresponding X_low extent 78. */
+            for (int i = 1; i < 76; i++) {
+                real_sum0 += X_low[k][i][0] * X_low[k][i    ][0] +
+                             X_low[k][i][1] * X_low[k][i    ][1];
+                real_sum1 += X_low[k][i][0] * X_low[k][i + 1][0] +
+                             X_low[k][i][1] * X_low[k][i + 1][1];
+                imag_sum1 += X_low[k][i][0] * X_low[k][i + 1][1] -
+                             X_low[k][i][1] * X_low[k][i + 1][0];
+                real_sum2 += X_low[k][i][0] * X_low[k][i + 2][0] +
+                             X_low[k][i][1] * X_low[k][i + 2][1];
+                imag_sum2 += X_low[k][i][0] * X_low[k][i + 2][1] -
+                             X_low[k][i][1] * X_low[k][i + 2][0];
+            }
+            phi[0][1][0] = real_sum2;
+            phi[0][1][1] = imag_sum2;
+            phi[2][1][0] = real_sum0 +
+                           X_low[k][0][0] * X_low[k][0][0] +
+                           X_low[k][0][1] * X_low[k][0][1];
+            phi[1][0][0] = real_sum0 +
+                           X_low[k][76][0] * X_low[k][76][0] +
+                           X_low[k][76][1] * X_low[k][76][1];
+            phi[1][1][0] = real_sum1 +
+                           X_low[k][0][0] * X_low[k][1][0] +
+                           X_low[k][0][1] * X_low[k][1][1];
+            phi[1][1][1] = imag_sum1 +
+                           X_low[k][0][0] * X_low[k][1][1] -
+                           X_low[k][0][1] * X_low[k][1][0];
+            phi[0][0][0] = real_sum1 +
+                           X_low[k][76][0] * X_low[k][77][0] +
+                           X_low[k][76][1] * X_low[k][77][1];
+            phi[0][0][1] = imag_sum1 +
+                           X_low[k][76][0] * X_low[k][77][1] -
+                           X_low[k][76][1] * X_low[k][77][0];
+        } else {
+            dsp->autocorrelate(X_low[k], phi);
+        }
 
         dk =  phi[2][1][0] * phi[1][0][0] -
              (phi[1][1][0] * phi[1][1][0] + phi[1][1][1] * phi[1][1][1]) / 1.000001f;
@@ -262,6 +308,12 @@ static void sbr_gain_calc(SpectralBandReplication *sbr,
             }
             gain_max = limgain[sbr->bs_limiter_gains] * sqrtf((FLT_EPSILON + sum[0]) / (FLT_EPSILON + sum[1]));
             gain_max = FFMIN(100000.f, gain_max);
+            /* FDK limits the energy gain to 0.5 * 2^1 for a concealed SBR
+             * frame and its overlap successor.  In this floating-point path
+             * gain_max is already an amplitude gain, so the equivalent limit
+             * is exactly one. */
+            if (sbr->frame_error || sbr->frame_error_prev)
+                gain_max = FFMIN(1.0f, gain_max);
             for (m = sbr->f_tablelim[k] - sbr->kx[1]; m < sbr->f_tablelim[k + 1] - sbr->kx[1]; m++) {
                 float q_m_max   = sbr->q_m[e][m] * gain_max / sbr->gain[e][m];
                 sbr->q_m[e][m]  = FFMIN(sbr->q_m[e][m], q_m_max);
@@ -286,8 +338,8 @@ static void sbr_gain_calc(SpectralBandReplication *sbr,
 }
 
 /// Assembling HF Signals (14496-3 sp04 p220)
-static void sbr_hf_assemble(float Y1[38][64][2],
-                            const float X_high[64][40][2],
+static void sbr_hf_assemble(float Y1[76][64][2],
+                            const float X_high[64][78][2],
                             SpectralBandReplication *sbr, SBRData *ch_data,
                             const int e_a[2])
 {
@@ -308,29 +360,31 @@ static void sbr_hf_assemble(float Y1[38][64][2],
 
     if (sbr->reset) {
         for (i = 0; i < h_SL; i++) {
-            memcpy(g_temp[i + 2*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
-            memcpy(q_temp[i + 2*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
+            memcpy(g_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
+            memcpy(q_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
         }
     } else if (h_SL) {
         for (i = 0; i < 4; i++) {
-            memcpy(g_temp[i + 2 * ch_data->t_env[0]],
-                   g_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(g_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   g_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(g_temp[0]));
-            memcpy(q_temp[i + 2 * ch_data->t_env[0]],
-                   q_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(q_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   q_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(q_temp[0]));
         }
     }
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             memcpy(g_temp[h_SL + i], sbr->gain[e], m_max * sizeof(sbr->gain[0][0]));
             memcpy(q_temp[h_SL + i], sbr->q_m[e],  m_max * sizeof(sbr->q_m[0][0]));
         }
     }
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             LOCAL_ALIGNED_16(float, g_filt_tab, [48]);
             LOCAL_ALIGNED_16(float, q_filt_tab, [48]);
             float *g_filt, *q_filt;
@@ -352,8 +406,18 @@ static void sbr_hf_assemble(float Y1[38][64][2],
                 q_filt = q_temp[i];
             }
 
-            sbr->dsp.hf_g_filt(Y1[i] + kx, X_high + kx, g_filt, m_max,
-                               i + ENVELOPE_ADJUSTMENT_OFFSET);
+            if (sbr->time_step == 4) {
+                const int ixh = i + ENVELOPE_ADJUSTMENT_OFFSET;
+                for (m = 0; m < m_max; m++) {
+                    Y1[i][kx + m][0] = X_high[kx + m][ixh][0] * g_filt[m];
+                    Y1[i][kx + m][1] = X_high[kx + m][ixh][1] * g_filt[m];
+                }
+            } else {
+                sbr->dsp.hf_g_filt(Y1[i] + kx,
+                                   X_high + kx,
+                                   g_filt, m_max,
+                                   i + ENVELOPE_ADJUSTMENT_OFFSET);
+            }
 
             if (e != e_a[0] && e != e_a[1]) {
                 sbr->dsp.hf_apply_noise[indexsine](Y1[i] + kx, sbr->s_m[e],

@@ -113,7 +113,7 @@ static void hybrid4_8_12_cx(PSDSPContext *dsp,
 }
 
 static void hybrid_analysis(PSDSPContext *dsp, INTFLOAT out[91][32][2],
-                            INTFLOAT in[5][44][2], INTFLOAT L[2][38][64],
+                            INTFLOAT in[5][44][2], INTFLOAT L[2][70][64],
                             int is34, int len)
 {
     int i, j;
@@ -142,7 +142,7 @@ static void hybrid_analysis(PSDSPContext *dsp, INTFLOAT out[91][32][2],
     }
 }
 
-static void hybrid_synthesis(PSDSPContext *dsp, INTFLOAT out[2][38][64],
+static void hybrid_synthesis(PSDSPContext *dsp, INTFLOAT out[2][70][64],
                              INTFLOAT in[91][32][2], int is34, int len)
 {
     int i, n;
@@ -716,7 +716,7 @@ static void stereo_processing(PSContext *ps, INTFLOAT (*l)[32][2], INTFLOAT (*r)
     }
 }
 
-int AAC_RENAME(ff_ps_apply)(PSContext *ps, INTFLOAT L[2][38][64], INTFLOAT R[2][38][64], int top)
+int AAC_RENAME(ff_ps_apply)(PSContext *ps, INTFLOAT L[2][70][64], INTFLOAT R[2][70][64], int top)
 {
     INTFLOAT (*Lbuf)[32][2] = ps->Lbuf;
     INTFLOAT (*Rbuf)[32][2] = ps->Rbuf;

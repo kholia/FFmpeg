@@ -36,7 +36,7 @@ typedef struct SBRDSPContext {
     void (*hf_gen)(INTFLOAT (*X_high)[2], const INTFLOAT (*X_low)[2],
                    const INTFLOAT alpha0[2], const INTFLOAT alpha1[2],
                    INTFLOAT bw, int start, int end);
-    void (*hf_g_filt)(INTFLOAT (*Y)[2], const INTFLOAT (*X_high)[40][2],
+    void (*hf_g_filt)(INTFLOAT (*Y)[2], const INTFLOAT (*X_high)[78][2],
                       const AAC_FLOAT *g_filt, int m_max, intptr_t ixh);
     void (*hf_apply_noise[4])(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
                               const AAC_FLOAT *q_filt, int noise,

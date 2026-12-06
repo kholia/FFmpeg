@@ -231,10 +231,13 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
  */
 static void sbr_hf_inverse_filter(SBRDSPContext *dsp,
                                   int (*alpha0)[2], int (*alpha1)[2],
-                                  const int X_low[32][40][2], int k0)
+                                  const int X_low[32][78][2], int k0,
+                                  int time_step)
 {
     int k;
     int shift, round;
+
+    av_assert0(time_step == 2);
 
     for (k = 0; k < k0; k++) {
         SoftFloat phi[3][2][2];
@@ -482,8 +485,8 @@ static void sbr_gain_calc(SpectralBandReplication *sbr,
 }
 
 /// Assembling HF Signals (14496-3 sp04 p220)
-static void sbr_hf_assemble(int Y1[38][64][2],
-                            const int X_high[64][40][2],
+static void sbr_hf_assemble(int Y1[76][64][2],
+                            const int X_high[64][78][2],
                             SpectralBandReplication *sbr, SBRData *ch_data,
                             const int e_a[2])
 {
@@ -504,29 +507,31 @@ static void sbr_hf_assemble(int Y1[38][64][2],
 
     if (sbr->reset) {
         for (i = 0; i < h_SL; i++) {
-            memcpy(g_temp[i + 2*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
-            memcpy(q_temp[i + 2*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
+            memcpy(g_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
+            memcpy(q_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
         }
     } else if (h_SL) {
         for (i = 0; i < 4; i++) {
-            memcpy(g_temp[i + 2 * ch_data->t_env[0]],
-                   g_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(g_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   g_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(g_temp[0]));
-            memcpy(q_temp[i + 2 * ch_data->t_env[0]],
-                   q_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(q_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   q_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(q_temp[0]));
         }
     }
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             memcpy(g_temp[h_SL + i], sbr->gain[e], m_max * sizeof(sbr->gain[0][0]));
             memcpy(q_temp[h_SL + i], sbr->q_m[e],  m_max * sizeof(sbr->q_m[0][0]));
         }
     }
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             SoftFloat g_filt_tab[48];
             SoftFloat q_filt_tab[48];
             SoftFloat *g_filt, *q_filt;
@@ -552,7 +557,8 @@ static void sbr_hf_assemble(int Y1[38][64][2],
                 q_filt = q_temp[i];
             }
 
-            sbr->dsp.hf_g_filt(Y1[i] + kx, X_high + kx, g_filt, m_max,
+            sbr->dsp.hf_g_filt(Y1[i] + kx,
+                               X_high + kx, g_filt, m_max,
                                i + ENVELOPE_ADJUSTMENT_OFFSET);
 
             if (e != e_a[0] && e != e_a[1]) {

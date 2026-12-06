@@ -29,9 +29,9 @@ void ff_ps_mul_pair_single_rvv(float (*dst)[2], float (*src0)[2], float *src1,
                                int n);
 void ff_ps_hybrid_analysis_rvv(float (*out)[2], float (*in)[2],
                                const float (*filter)[8][2], ptrdiff_t, int n);
-void ff_ps_hybrid_analysis_ileave_rvv(float (*out)[32][2], float L[2][38][64],
+void ff_ps_hybrid_analysis_ileave_rvv(float (*out)[32][2], float L[2][70][64],
                                       int i, int len);
-void ff_ps_hybrid_synthesis_deint_rvv(float out[2][38][64], float (*in)[32][2],
+void ff_ps_hybrid_synthesis_deint_rvv(float out[2][70][64], float (*in)[32][2],
                                       int i, int len);
 
 void ff_ps_stereo_interpolate_rvv(float (*l)[2], float (*r)[2],

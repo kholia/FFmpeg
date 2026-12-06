@@ -143,7 +143,7 @@ func ff_ps_hybrid_analysis_ileave_rvv, zve32x /* no zve32f here */, zba
         sh2add      a1, a2, a1
         add         a0, a0, t0
         addi        a2, a2, -64
-        li          t1, 38 * 64 * 4
+        li          t1, 70 * 64 * 4
         li          t6, 64 * 4 // (uint8_t *)L[x][j+1][i] - L[x][j][i]
         add         a4, a1, t1 // &L[1]
         beqz        a2, 3f
@@ -178,7 +178,7 @@ func ff_ps_hybrid_synthesis_deint_rvv, zve64x, zba
         sh2add  a0, a2, a0
         add     a1, a1, t0
         addi    t2, a2, -64
-        li      t0, 38 * 64
+        li      t0, 70 * 64
         li      t1, 32 * 2 * 4
         li      t4, 8 - 16384 // offset from in[64][n][0] to in[0][n + 1][0]
         slli    t5, a2, 5 + 1 + 2 // and from in[0][n+1][0] to in[0][n+1][s]

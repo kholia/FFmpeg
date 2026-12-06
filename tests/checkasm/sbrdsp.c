@@ -202,15 +202,15 @@ static void test_hf_gen(void)
 
 static void test_hf_g_filt(void)
 {
-    LOCAL_ALIGNED_16(INTFLOAT, high, [128], [40][2]);
+    LOCAL_ALIGNED_16(INTFLOAT, high, [128], [78][2]);
     LOCAL_ALIGNED_16(INTFLOAT, g_filt, [128]);
     LOCAL_ALIGNED_16(INTFLOAT, dst0, [128], [2]);
     LOCAL_ALIGNED_16(INTFLOAT, dst1, [128], [2]);
 
-    declare_func(void, INTFLOAT (*Y)[2], const INTFLOAT (*X_high)[40][2],
+    declare_func(void, INTFLOAT (*Y)[2], const INTFLOAT (*X_high)[78][2],
                        const INTFLOAT *g_filt, int m_max, intptr_t ixh);
 
-    randomize((INTFLOAT *)high, 128 * 40 * 2);
+    randomize((INTFLOAT *)high, 128 * 78 * 2);
     randomize((INTFLOAT *)g_filt, 128);
 
     call_ref(dst0, high, g_filt, 128, 20);

@@ -140,6 +140,9 @@ typedef struct AACUsacElemData {
     uint8_t scale_factor_grouping;
     uint8_t tns_data_present;
 
+    /* Causal history for the USAC 8:3 core-rate fallback resampler. */
+    float resample_8_3_history[3];
+
     /* Timewarping ratio */
 #define NUM_TW_NODES 16
     uint8_t tw_ratio[NUM_TW_NODES];
@@ -260,7 +263,8 @@ typedef struct SingleChannelElement {
     INTFLOAT_ALIGNED_UNION(32, coeffs,    1024);    ///< coefficients for IMDCT, maybe processed
     INTFLOAT_ALIGNED_UNION(32, prev_coeffs, 1024);  ///< unscaled previous contents of coeffs[] for USAC
     INTFLOAT_ALIGNED_UNION(32, saved,     1536);    ///< overlap
-    INTFLOAT_ALIGNED_UNION(32, ret_buf,   2048);    ///< PCM output buffer
+    INTFLOAT_ALIGNED_UNION(32, ret_buf,   4096);    ///< PCM output buffer
+    /* USAC also uses this buffer as synthesis and resampling scratch. */
     INTFLOAT_ALIGNED_UNION(16, ltp_state, 3072);    ///< time signal for LTP
     union {
         struct PredictorStateFixed *RENAME_FIXED(predictor_state);
@@ -656,6 +660,8 @@ struct AACDecContext {
      */
     int target_level;
     int warned_loudness_missing;
+    uint8_t sbr_concealed;
+
 
     OutputConfiguration oc[2];
     int warned_num_aac_frames;

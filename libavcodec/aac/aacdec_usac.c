@@ -547,6 +547,8 @@ int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc)
 
                 if (j)
                     ue->noise.seed = 0x10932;
+                else if (e->sbr.ratio == 2 || e->sbr.ratio == 4)
+                    ue->noise.seed = 0x3039;
             }
         }
     }
@@ -595,10 +597,6 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
     }
 
     usac->core_sbr_frame_len_idx = get_bits(gb, 3); /* coreSbrFrameLengthIndex */
-    if (usac->core_sbr_frame_len_idx == 2 || usac->core_sbr_frame_len_idx == 4) {
-        avpriv_report_missing_feature(avctx, "USAC SBR with a ratio other than 2:1");
-        return AVERROR_PATCHWELCOME;
-    }
     m4ac->frame_length_short = usac->core_sbr_frame_len_idx == 0 ||
                                usac->core_sbr_frame_len_idx == 2;
 
@@ -607,7 +605,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
 
     sbr_ratio = usac->core_sbr_frame_len_idx == 2 ? 2 :
                 usac->core_sbr_frame_len_idx == 3 ? 3 :
-                usac->core_sbr_frame_len_idx == 4 ? 1 :
+                usac->core_sbr_frame_len_idx == 4 ? 4 :
                 0;
 
     if (sbr_ratio == 2) {
@@ -616,7 +614,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
     } else if (sbr_ratio == 3) {
         ratio_mult = 2;
         ratio_dec = 1;
-    } else if (sbr_ratio == 1) {
+    } else if (sbr_ratio == 4) {
         ratio_mult = 4;
         ratio_dec = 1;
     } else {
@@ -1767,6 +1765,59 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
     return 0;
 }
 
+static float resample_8_3_sample(const float history[3], const float *input,
+                                 int input_length, int index)
+{
+    if (index < 0)
+        return history[index + 3];
+    return input[FFMIN(index, input_length - 1)];
+}
+
+/*
+ * The legacy SBR filterbank is intrinsically a 2:1 converter.  USAC's
+ * 768/2048 mode needs an 8:3 converter, and feeding its 768 core samples to
+ * the 1024-sample analysis path reads unrelated tail data and produces
+ * unusable PCM.  Until the native eSBR QMF converter lands, preserve the
+ * correctly decoded core band with a causal four-point interpolator.  A
+ * two-core-sample delay makes every interpolation point available within the
+ * current access unit, while the three-sample history keeps frame boundaries
+ * continuous.  This intentionally omits spectral extension, but is bounded,
+ * deterministic, and yields intelligible full-rate audio.
+ */
+static void resample_usac_core_8_3(SingleChannelElement *sce, float *right,
+                                   int duplicate_right, int input_length)
+{
+    float *output = sce->output;
+    float *input = sce->ltp_state;
+    float *history = sce->ue.resample_8_3_history;
+    const int output_length = input_length * 8 / 3;
+
+    memcpy(input, output, input_length * sizeof(*input));
+    for (int n = 0; n < output_length; n++) {
+        const int numerator = 3 * n - 16;
+        const int index = numerator >= 0 ? numerator / 8
+                                         : -((-numerator + 7) / 8);
+        const float fraction = (numerator - 8 * index) * (1.0f / 8.0f);
+        const float x0 = resample_8_3_sample(history, input, input_length,
+                                             index - 1);
+        const float x1 = resample_8_3_sample(history, input, input_length,
+                                             index);
+        const float x2 = resample_8_3_sample(history, input, input_length,
+                                             index + 1);
+        const float x3 = resample_8_3_sample(history, input, input_length,
+                                             index + 2);
+        const float a = -0.5f*x0 + 1.5f*x1 - 1.5f*x2 + 0.5f*x3;
+        const float b = x0 - 2.5f*x1 + 2.0f*x2 - 0.5f*x3;
+        const float c = -0.5f*x0 + 0.5f*x2;
+        const float sample = ((a*fraction + b)*fraction + c)*fraction + x1;
+
+        output[n] = sample;
+        if (duplicate_right)
+            right[n] = sample;
+    }
+    memcpy(history, input + input_length - 3, 3 * sizeof(*history));
+}
+
 static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
                                   AACUsacElemConfig *ec, ChannelElement *che,
                                   GetBitContext *gb, int indep_flag, int nb_channels)
@@ -1927,9 +1978,17 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
     spectrum_decode(ac, usac, che, core_nb_channels);
 
     if (ac->oc[1].m4ac.sbr > 0) {
+        float *right_output = che->ch[1].output;
         ac->proc.sbr_apply(ac, che, sbr_ch == 2 ? TYPE_CPE : TYPE_SCE, 0,
                            che->ch[0].output,
-                           che->ch[1].output);
+                           right_output);
+    } else if (ec->sbr.ratio == 2) {
+        const int duplicate_right = nb_channels == 2 && core_nb_channels == 1;
+        resample_usac_core_8_3(&che->ch[0], che->ch[1].output,
+                               duplicate_right, usac->core_frame_len);
+        if (core_nb_channels == 2)
+            resample_usac_core_8_3(&che->ch[1], NULL, 0,
+                                   usac->core_frame_len);
     }
 
     /* The MPS212 upmix is not implemented, output the downmix on both channels */
@@ -2129,7 +2188,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     AACUSACConfig *usac = &ac->oc[1].usac;
     int sbr_ratio = usac->core_sbr_frame_len_idx == 2 ? 2 :
                     usac->core_sbr_frame_len_idx == 3 ? 3 :
-                    usac->core_sbr_frame_len_idx == 4 ? 1 :
+                    usac->core_sbr_frame_len_idx == 4 ? 4 :
                     0;
 
     if (sbr_ratio == 2) {
@@ -2138,7 +2197,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     } else if (sbr_ratio == 3) {
         ratio_mult = 2;
         ratio_dec = 1;
-    } else if (sbr_ratio == 1) {
+    } else if (sbr_ratio == 4) {
         ratio_mult = 4;
         ratio_dec = 1;
     } else {
@@ -2147,6 +2206,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     }
 
     ac->avctx->profile = AV_PROFILE_AAC_USAC;
+    ac->sbr_concealed = 0;
 
     indep_flag = get_bits1(gb);
 
@@ -2226,7 +2286,9 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     if (samples) {
         frame->nb_samples = samples;
         frame->sample_rate = avctx->sample_rate;
-        frame->flags = indep_flag ? AV_FRAME_FLAG_KEY : 0x0;
+        frame->flags = indep_flag ? AV_FRAME_FLAG_KEY : 0;
+        if (ac->sbr_concealed)
+            frame->decode_error_flags |= FF_DECODE_ERROR_CONCEALMENT_ACTIVE;
         *got_frame_ptr = 1;
     } else {
         av_frame_unref(ac->frame);

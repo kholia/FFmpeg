@@ -201,7 +201,9 @@ static int frame_configure_elements(AVCodecContext *avctx)
     if (!avctx->ch_layout.nb_channels)
         return 1;
 
-    ac->frame->nb_samples = 2048;
+    ac->frame->nb_samples = avctx->codec_id == AV_CODEC_ID_AAC &&
+                            ac->oc[1].m4ac.object_type == AOT_USAC &&
+                            ac->oc[1].usac.core_sbr_frame_len_idx == 4 ? 4096 : 2048;
     if ((ret = ff_get_buffer(avctx, ac->frame, 0)) < 0)
         return ret;
 
@@ -3096,6 +3098,12 @@ static int aac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     ac->frame = NULL;
     if (err < 0)
         return err;
+
+    /* The 8:3 and 4:1 eSBR access units can contain trailing fill. */
+    if (ac->oc[1].m4ac.object_type == AOT_USAC &&
+        (ac->oc[1].usac.core_sbr_frame_len_idx == 2 ||
+         ac->oc[1].usac.core_sbr_frame_len_idx == 4))
+        return buf_size;
 
     buf_consumed = (get_bits_count(&gb) + 7) >> 3;
     for (buf_offset = buf_consumed; buf_offset < buf_size; buf_offset++)

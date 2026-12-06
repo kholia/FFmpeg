@@ -86,18 +86,23 @@ typedef struct SBRData {
      */
     DECLARE_ALIGNED(32, INTFLOAT, synthesis_filterbank_samples)[SBR_SYNTHESIS_BUF_SIZE];
     DECLARE_ALIGNED(32, INTFLOAT, analysis_filterbank_samples) [1312];
+    int                analysis_filterbank_pos_24;
+    int                analysis_filterbank_coeff_24;
+    int                analysis_filterbank_pos_16;
+    int                analysis_filterbank_coeff_16;
     int                synthesis_filterbank_samples_offset;
     ///l_APrev and l_A
     int                e_a[2];
     ///Chirp factors
     INTFLOAT              bw_array[5];
     ///QMF values of the original signal
-    INTFLOAT              W[2][32][32][2];
+    /* A 4:1 eSBR core has only 16 analysis bands. */
+    INTFLOAT              W[2][64][32][2];
     ///QMF output of the HF adjustor
     int                Ypos;
-    DECLARE_ALIGNED(16, INTFLOAT, Y)[2][38][64][2];
-    DECLARE_ALIGNED(16, AAC_FLOAT, g_temp)[42][48];
-    AAC_FLOAT          q_temp[42][48];
+    DECLARE_ALIGNED(16, INTFLOAT, Y)[2][76][64][2];
+    DECLARE_ALIGNED(16, AAC_FLOAT, g_temp)[80][48];
+    AAC_FLOAT          q_temp[80][48];
     uint8_t            s_indexmapped[9][48];
     ///Envelope scalefactors
     uint8_t            env_facs_q[9][48];
@@ -126,18 +131,19 @@ typedef struct SpectralBandReplication SpectralBandReplication;
  */
 typedef struct AACSBRContext {
     int (*sbr_lf_gen)(SpectralBandReplication *sbr,
-                      INTFLOAT X_low[32][40][2], const INTFLOAT W[2][32][32][2],
+                      INTFLOAT X_low[32][78][2], const INTFLOAT W[2][64][32][2],
                       int buf_idx, int numTimeSlots);
-    void (*sbr_hf_assemble)(INTFLOAT Y1[38][64][2],
-                            const INTFLOAT X_high[64][40][2],
+    void (*sbr_hf_assemble)(INTFLOAT Y1[76][64][2],
+                            const INTFLOAT X_high[64][78][2],
                             SpectralBandReplication *sbr, SBRData *ch_data,
                             const int e_a[2]);
-    int (*sbr_x_gen)(SpectralBandReplication *sbr, INTFLOAT X[2][38][64],
-                     const INTFLOAT Y0[38][64][2], const INTFLOAT Y1[38][64][2],
-                     const INTFLOAT X_low[32][40][2], int ch, int numTimeSlots);
+    int (*sbr_x_gen)(SpectralBandReplication *sbr, INTFLOAT X[2][70][64],
+                     const INTFLOAT Y0[76][64][2], const INTFLOAT Y1[76][64][2],
+                     const INTFLOAT X_low[32][78][2], int ch, int numTimeSlots);
     void (*sbr_hf_inverse_filter)(SBRDSPContext *dsp,
                                   INTFLOAT (*alpha0)[2], INTFLOAT (*alpha1)[2],
-                                  const INTFLOAT X_low[32][40][2], int k0);
+                                  const INTFLOAT X_low[32][78][2], int k0,
+                                  int time_step);
 } AACSBRContext;
 
 /**
@@ -147,8 +153,12 @@ struct SpectralBandReplication {
     int                sample_rate;
     int                start;
     int                ready_for_dequant;
+    int                frame_error;
+    int                frame_error_prev;
     int                id_aac;
     int                usac;
+    int                analysis_bands;
+    int                time_step;
     int                inter_tes; // USAC-only
     int                reset;
     SpectrumParameters spectrum_params;
@@ -195,11 +205,11 @@ struct SpectralBandReplication {
     uint8_t            patch_num_subbands[6];
     uint8_t            patch_start_subband[6];
     ///QMF low frequency input to the HF generator
-    DECLARE_ALIGNED(16, INTFLOAT, X_low)[32][40][2];
+    DECLARE_ALIGNED(16, INTFLOAT, X_low)[32][78][2];
     ///QMF output of the HF generator
-    DECLARE_ALIGNED(16, INTFLOAT, X_high)[64][40][2];
+    DECLARE_ALIGNED(16, INTFLOAT, X_high)[64][78][2];
     ///QMF values of the reconstructed signal
-    DECLARE_ALIGNED(16, INTFLOAT, X)[2][2][38][64];
+    DECLARE_ALIGNED(16, INTFLOAT, X)[2][2][70][64];
     ///Zeroth coefficient used to filter the subband signals
     DECLARE_ALIGNED(16, INTFLOAT, alpha0)[64][2];
     ///First coefficient used to filter the subband signals
