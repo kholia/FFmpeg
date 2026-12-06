@@ -128,6 +128,12 @@ typedef struct LongTermPrediction {
     int8_t used[MAX_LTP_LONG_SFB];
 } LongTermPrediction;
 
+typedef struct AACUsacFacData {
+    uint8_t gain;
+    uint8_t length;
+    int16_t coeffs[128];
+} AACUsacFacData;
+
 /* Per channel core mode */
 typedef struct AACUsacElemData {
     uint8_t core_mode;
@@ -155,10 +161,7 @@ typedef struct AACUsacElemData {
         uint8_t offset : 5;
     } noise;
 
-    struct {
-        uint8_t gain;
-        uint32_t kv[8 /* (1024 / 16) / 8 */][8];
-    } fac;
+    AACUsacFacData fac;
 
     AACArithState ac;
 } AACUsacElemData;
