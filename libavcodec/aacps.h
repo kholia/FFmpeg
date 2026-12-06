@@ -29,7 +29,9 @@
 #include "aacpsdsp.h"
 #include "get_bits.h"
 
-#define PS_MAX_NUM_ENV 5
+/* USAC MPS212 permits eight transmitted parameter sets plus one implicit
+ * end-of-frame set.  MPEG-4 PS itself uses at most five. */
+#define PS_MAX_NUM_ENV 9
 #define PS_MAX_NR_IIDICC 34
 #define PS_MAX_NR_IPDOPD 17
 #define PS_MAX_SSB 91
@@ -70,6 +72,10 @@ typedef struct PSCommonContext {
 
 typedef struct PSContext {
     PSCommonContext common;
+    int mps212_phase;
+    int mps212_tsd;
+    uint8_t mps212_tsd_sep[PS_QMF_TIME_SLOTS];
+    uint8_t mps212_tsd_phase[PS_QMF_TIME_SLOTS];
 
     DECLARE_ALIGNED(16, INTFLOAT, in_buf)[5][44][2];
     DECLARE_ALIGNED(16, INTFLOAT, delay)[PS_MAX_SSB][PS_QMF_TIME_SLOTS + PS_MAX_DELAY][2];

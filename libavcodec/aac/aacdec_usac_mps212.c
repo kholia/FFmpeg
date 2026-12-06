@@ -68,8 +68,6 @@ static int huff_data_1d(GetBitContext *gb, int16_t *data, int data_bands,
     case MPS_IPD:
         hcod_first_band = ff_aac_hcod_firstband_IPD;
         hcod1D = ff_aac_hcod1D_IPD[diff_freq];
-        if (data_bands == 1)
-            hcod1D = ff_aac_hcod1D_IPD[!diff_freq];
         break;
     default:
         av_unreachable("Invalid data type");
@@ -78,13 +76,12 @@ static int huff_data_1d(GetBitContext *gb, int16_t *data, int data_bands,
     if (p0_flag)
         data[0] = -(huff_dec_1D(gb, hcod_first_band) + 1);
 
-    for (int off = diff_freq; off < data_bands; off++) {
+    for (int off = p0_flag; off < data_bands; off++) {
         int16_t val = -(huff_dec_1D(gb, hcod1D) + 1);
         if (val && data_type != MPS_IPD)
             val = get_bits1(gb) ? -val : val;
         data[off] = val;
     }
-
     return 0;
 }
 
@@ -319,14 +316,14 @@ static int huff_decode(GetBitContext *gb, int16_t *data[2],
                              diff_freq[0], 1);
                 if (df_rest_flag[0])
                     huff_data_1d(gb, data[0] + num_val_ch[0], 1,
-                                 data_type, !diff_freq[0], 0);
+                                 data_type, diff_freq[0], 0);
             }
             if (data[1]) {
                 huff_data_2d(gb, p0_data[1], pair_vec + 1, num_val_ch[1], 2, data_type,
                              diff_freq[1], 1);
                 if (df_rest_flag[1])
                     huff_data_1d(gb, data[1] + num_val_ch[1], 1,
-                                 data_type, !diff_freq[1], 0);
+                                 data_type, diff_freq[1], 0);
             }
         }
     } else { /* 1D */
@@ -604,11 +601,6 @@ int ff_aac_ec_data_dec(GetBitContext *gb, AACMPSLosslessData *ld,
 {
     for (int i = 0; i < nb_param_sets; i++) {
         ld->data_mode[i] = get_bits(gb, 2);
-        /* Error checking */
-        if ((indep_flag && !i && (ld->data_mode[i] == 1 || ld->data_mode[i] == 2)) ||
-            ((i == (nb_param_sets - 1) && (ld->data_mode[i] == 2)))) {
-            return AVERROR(EINVAL);
-        }
     }
 
     int set_idx = 0;
@@ -653,7 +645,7 @@ int ff_aac_ec_data_dec(GetBitContext *gb, AACMPSLosslessData *ld,
 
         int err = ec_pair_dec(gb,
                               ld->data[set_idx + 0], ld->data[set_idx + 1],
-                              ld->last_data, data_type, start_band, end_band - start_band,
+                              ld->last_data, data_type, start_band, data_bands,
                               data_pair, ld->coarse_quant[set_idx],
                               !(indep_flag && (i == 0)) || (set_idx > 0));
         if (err < 0)

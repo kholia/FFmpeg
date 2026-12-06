@@ -277,6 +277,13 @@ typedef struct SingleChannelElement {
 } SingleChannelElement;
 
 typedef struct AACUsacMPSData {
+    /* Configuration copied here so the QMF renderer does not need to retain
+     * a pointer into the AudioSpecificConfig. */
+    int enabled;
+    int nb_bands;
+    int phase_bands;
+    int fixed_gain;
+
     /* Framing */
     int framing_type;
     int nb_param_sets;
@@ -300,6 +307,7 @@ typedef struct AACUsacMPSData {
     int16_t temp_shape_data[MPS_MAX_TIME_SLOTS];
 
     int tsd_num_tr_slots;
+    bool tsd_sep_data[64];
     int tsd_phase_data[64];
 } AACUsacMPSData;
 

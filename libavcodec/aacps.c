@@ -396,6 +396,50 @@ static void map_val_20_to_34(INTFLOAT par[PS_MAX_NR_IIDICC])
     par[ 1] = AAC_HALF_SUM(par[ 0], par[ 1]);
 }
 
+static void mps212_load_decor_delay(PSContext *ps, int band,
+                                    INTFLOAT (*delay)[2],
+                                    const INTFLOAT (*src)[2])
+{
+#if !USE_FIXED
+    if (ps->mps212_tsd && band >= 7) {
+        for (int ts = 0; ts < PS_QMF_TIME_SLOTS; ts++) {
+            const float keep = !ps->mps212_tsd_sep[ts];
+            delay[ts][0] = src[ts][0] * keep;
+            delay[ts][1] = src[ts][1] * keep;
+        }
+        return;
+    }
+#endif
+    memcpy(delay, src, PS_QMF_TIME_SLOTS * sizeof(*delay));
+}
+
+static void mps212_add_tsd(PSContext *ps, int band,
+                           INTFLOAT (*out)[2], const INTFLOAT (*src)[2])
+{
+#if !USE_FIXED
+    static const float phase_re[8] = {
+        1.0f,  M_SQRT1_2, 0.0f, -M_SQRT1_2,
+       -1.0f, -M_SQRT1_2, 0.0f,  M_SQRT1_2,
+    };
+    static const float phase_im[8] = {
+        0.0f,  M_SQRT1_2, 1.0f,  M_SQRT1_2,
+        0.0f, -M_SQRT1_2, -1.0f, -M_SQRT1_2,
+    };
+
+    if (ps->mps212_tsd && band >= 7) {
+        for (int ts = 0; ts < PS_QMF_TIME_SLOTS; ts++) {
+            if (ps->mps212_tsd_sep[ts]) {
+                const int phase = ps->mps212_tsd_phase[ts];
+                out[ts][0] += phase_re[phase] * src[ts][0] -
+                              phase_im[phase] * src[ts][1];
+                out[ts][1] += phase_im[phase] * src[ts][0] +
+                              phase_re[phase] * src[ts][1];
+            }
+        }
+    }
+#endif
+}
+
 static void decorrelation(PSContext *ps, INTFLOAT (*out)[32][2], const INTFLOAT (*s)[32][2], int is34)
 {
     LOCAL_ALIGNED_16(INTFLOAT, power, [34], [PS_QMF_TIME_SLOTS]);
@@ -489,7 +533,7 @@ static void decorrelation(PSContext *ps, INTFLOAT (*out)[32][2], const INTFLOAT 
         g_decay_slope = av_clipf(g_decay_slope, 0.f, 1.f);
 #endif /* USE_FIXED */
         memcpy(delay[k], delay[k]+nL, PS_MAX_DELAY*sizeof(delay[k][0]));
-        memcpy(delay[k]+PS_MAX_DELAY, s[k], numQMFSlots*sizeof(delay[k][0]));
+        mps212_load_decor_delay(ps, k, delay[k] + PS_MAX_DELAY, s[k]);
         for (m = 0; m < PS_AP_LINKS; m++) {
             memcpy(ap_delay[k][m],   ap_delay[k][m]+numQMFSlots,           5*sizeof(ap_delay[k][m][0]));
         }
@@ -497,22 +541,25 @@ static void decorrelation(PSContext *ps, INTFLOAT (*out)[32][2], const INTFLOAT 
                             phi_fract[is34][k],
                             (const INTFLOAT (*)[2]) Q_fract_allpass[is34][k],
                             transient_gain[b], g_decay_slope, nL - n0);
+        mps212_add_tsd(ps, k, out[k], s[k]);
     }
     for (; k < SHORT_DELAY_BAND[is34]; k++) {
         int i = k_to_i[k];
         memcpy(delay[k], delay[k]+nL, PS_MAX_DELAY*sizeof(delay[k][0]));
-        memcpy(delay[k]+PS_MAX_DELAY, s[k], numQMFSlots*sizeof(delay[k][0]));
+        mps212_load_decor_delay(ps, k, delay[k] + PS_MAX_DELAY, s[k]);
         //H = delay 14
         ps->dsp.mul_pair_single(out[k], delay[k] + PS_MAX_DELAY - 14,
                                 transient_gain[i], nL - n0);
+        mps212_add_tsd(ps, k, out[k], s[k]);
     }
     for (; k < NR_BANDS[is34]; k++) {
         int i = k_to_i[k];
         memcpy(delay[k], delay[k]+nL, PS_MAX_DELAY*sizeof(delay[k][0]));
-        memcpy(delay[k]+PS_MAX_DELAY, s[k], numQMFSlots*sizeof(delay[k][0]));
+        mps212_load_decor_delay(ps, k, delay[k] + PS_MAX_DELAY, s[k]);
         //H = delay 1
         ps->dsp.mul_pair_single(out[k], delay[k] + PS_MAX_DELAY - 1,
                                 transient_gain[i], nL - n0);
+        mps212_add_tsd(ps, k, out[k], s[k]);
     }
 }
 
@@ -635,7 +682,32 @@ static void stereo_processing(PSContext *ps, INTFLOAT (*l)[32][2], INTFLOAT (*r)
             h21 = H_LUT[iid_mapped[e][b] + 7 + 23 * ps2->iid_quant][icc_mapped[e][b]][2];
             h22 = H_LUT[iid_mapped[e][b] + 7 + 23 * ps2->iid_quant][icc_mapped[e][b]][3];
 
-            if (!PS_BASELINE && ps2->enable_ipdopd && b < NR_IPDOPD_BANDS[is34]) {
+            if (ps->mps212_phase) {
+                H11[1][e+1][b] = 0.0f;
+                H12[1][e+1][b] = 0.0f;
+                H21[1][e+1][b] = 0.0f;
+                H22[1][e+1][b] = 0.0f;
+                if (ps2->enable_ipdopd && b < ps2->nr_ipdopd_par) {
+                    const int ipd_idx = ipd_mapped[e][b];
+                    const float ipd =
+                        (ipd_idx <= 8 ? ipd_idx : ipd_idx - 16) *
+                        (float)M_PI / 8.0f;
+                    const float opd = 0.5f * ipd;
+                    const float l_re = cosf(opd);
+                    const float l_im = sinf(opd);
+                    const float r_re = cosf(opd - ipd);
+                    const float r_im = sinf(opd - ipd);
+
+                    H11[1][e+1][b] = h11 * l_im;
+                    H12[1][e+1][b] = h12 * l_im;
+                    H21[1][e+1][b] = h21 * r_im;
+                    H22[1][e+1][b] = h22 * r_im;
+                    h11 *= l_re;
+                    h12 *= l_re;
+                    h21 *= r_re;
+                    h22 *= r_re;
+                }
+            } else if (!PS_BASELINE && ps2->enable_ipdopd && b < NR_IPDOPD_BANDS[is34]) {
                 //The spec say says to only run this smoother when enable_ipdopd
                 //is set but the reference decoder appears to run it constantly
                 INTFLOAT h11i, h12i, h21i, h22i;

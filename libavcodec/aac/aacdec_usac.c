@@ -1616,33 +1616,69 @@ static const uint8_t mps_fr_stride_smg[4] = {
     1, 2, 5, 28,
 };
 
-static void decode_tsd(GetBitContext *gb, int *data,
-                       int nb_tr_slots, int nb_slots)
+static uint64_t gcd_u64(uint64_t a, uint64_t b)
 {
-    int nb_bits = av_log2(nb_slots / (nb_tr_slots + 1));
-    int s = get_bits(gb, nb_bits);
-    for (int k = 0; k < nb_slots; k++)
-        data[k]=0;
+    while (b) {
+        const uint64_t tmp = a % b;
+        a = b;
+        b = tmp;
+    }
+    return a;
+}
 
-    int p = nb_tr_slots + 1;
-    for (int k = nb_slots - 1; k >= 0; k--) {
-        if (p > k) {
-            for (; k >= 0; k--)
-                data[k] = 1;
-            break;
-        }
-        int64_t c = k - p + 1;
-        for (int h = 2; h <= p && c <= s; h++) {
-            c += c*(k-p)/h;
-        }
-        if (s >= c) {
-            s -= c;
+static uint64_t binomial_coeff(int n, int k)
+{
+    uint64_t value = 1;
+
+    if (k < 0 || k > n)
+        return 0;
+    if (k > n - k)
+        k = n - k;
+    for (int i = 1; i <= k; i++) {
+        uint64_t numerator = n - k + i;
+        uint64_t denominator = i;
+        uint64_t divisor = gcd_u64(value, denominator);
+
+        value /= divisor;
+        denominator /= divisor;
+        divisor = gcd_u64(numerator, denominator);
+        numerator /= divisor;
+        denominator /= divisor;
+        av_assert0(denominator == 1);
+        if (value > UINT64_MAX / numerator)
+            return UINT64_MAX;
+        value *= numerator;
+    }
+    return value;
+}
+
+static int decode_tsd(GetBitContext *gb, int *data,
+                      int nb_tr_slots, int nb_slots)
+{
+    const uint64_t combinations = binomial_coeff(nb_slots, nb_tr_slots);
+    int nb_bits = 0;
+    for (uint64_t value = combinations - 1; value; value >>= 1)
+        nb_bits++;
+    uint64_t rank;
+    int remaining = nb_tr_slots;
+
+    if (nb_bits > get_bits_left(gb))
+        return AVERROR_INVALIDDATA;
+    rank = get_bits64(gb, nb_bits);
+    if (rank >= combinations)
+        return AVERROR_INVALIDDATA;
+
+    memset(data, 0, nb_slots * sizeof(*data));
+    for (int k = nb_slots - 1; k >= 0 && remaining; k--) {
+        const uint64_t c = binomial_coeff(k, remaining);
+        if (rank >= c) {
+            rank -= c;
             data[k] = 1;
-            p--;
-            if (!p)
-                break;
+            remaining--;
         }
     }
+
+    return remaining ? AVERROR_INVALIDDATA : 0;
 }
 
 static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
@@ -1653,8 +1689,13 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
     int nb_bands = mps_fr_nb_bands[ec->mps.freq_res];
 
     /* Framing info */
+    mps->enabled = 1;
+    mps->nb_bands = nb_bands;
+    mps->phase_bands = ec->mps.phase_coding ? ec->mps.otts_bands_phase : 0;
+    mps->fixed_gain = ec->mps.fixed_gain;
+
     mps->framing_type = 0;
-    mps->nb_param_sets = 2;
+    mps->nb_param_sets = 1;
     if (ec->mps.high_rate_mode) {
         mps->framing_type = get_bits1(gb);
         mps->nb_param_sets = get_bits(gb, 3) + 1;
@@ -1662,9 +1703,21 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
     int param_slot_bits = usac->core_sbr_frame_len_idx == 4 ? 6 : 5;
     int nb_time_slots = usac->core_sbr_frame_len_idx == 4 ? 64 : 32;
 
-    if (mps->framing_type)
-        for (int i = 0; i < mps->nb_param_sets; i++)
+    if (mps->framing_type) {
+        int prev_slot = -1;
+        for (int i = 0; i < mps->nb_param_sets; i++) {
             mps->param_sets[i] = get_bits(gb, param_slot_bits);
+            if (mps->param_sets[i] <= prev_slot ||
+                mps->param_sets[i] >= nb_time_slots)
+                return AVERROR_INVALIDDATA;
+            prev_slot = mps->param_sets[i];
+        }
+    } else {
+        for (int i = 0; i < mps->nb_param_sets; i++)
+            mps->param_sets[i] =
+                (nb_time_slots * (i + 1) + mps->nb_param_sets - 1) /
+                mps->nb_param_sets - 1;
+    }
 
     int indep = frame_indep_flag;
     if (!frame_indep_flag)
@@ -1681,9 +1734,12 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
         av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT CLD data!\n");
         return err;
     }
-    ff_aac_map_index_data(&mps->ott[MPS_CLD], MPS_CLD, mps->ott_idx[MPS_CLD],
-                          0, 0, nb_bands, mps->nb_param_sets,
-                          mps->param_sets, extend_frame);
+    err = ff_aac_map_index_data(&mps->ott[MPS_CLD], MPS_CLD,
+                                mps->ott_idx[MPS_CLD], 0, 0, nb_bands,
+                                mps->nb_param_sets, mps->param_sets,
+                                extend_frame);
+    if (err < 0)
+        return err;
 
     /* ICC */
     err = ff_aac_ec_data_dec(gb, &mps->ott[MPS_ICC], MPS_ICC, 0, 0, nb_bands,
@@ -1692,9 +1748,12 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
         av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT ICC data!\n");
         return err;
     }
-    ff_aac_map_index_data(&mps->ott[MPS_ICC], MPS_ICC, mps->ott_idx[MPS_ICC],
-                          0, 0, nb_bands, mps->nb_param_sets,
-                          mps->param_sets, extend_frame);
+    err = ff_aac_map_index_data(&mps->ott[MPS_ICC], MPS_ICC,
+                                mps->ott_idx[MPS_ICC], 0, 0, nb_bands,
+                                mps->nb_param_sets, mps->param_sets,
+                                extend_frame);
+    if (err < 0)
+        return err;
 
     /* IPD */
     if (ec->mps.phase_coding) {
@@ -1703,13 +1762,21 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
             err = ff_aac_ec_data_dec(gb, &mps->ott[MPS_IPD], MPS_IPD, 0, 0,
                                      ec->mps.otts_bands_phase,
                                      indep, indep, mps->nb_param_sets);
-            ff_aac_map_index_data(&mps->ott[MPS_IPD], MPS_IPD, mps->ott_idx[MPS_IPD],
-                                  0, 0, nb_bands, mps->nb_param_sets,
-                                  mps->param_sets, extend_frame);
             if (err < 0) {
                 av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT IPD data!\n");
                 return err;
             }
+            err = ff_aac_map_index_data(&mps->ott[MPS_IPD], MPS_IPD,
+                                        mps->ott_idx[MPS_IPD], 0, 0,
+                                        ec->mps.otts_bands_phase,
+                                        mps->nb_param_sets, mps->param_sets,
+                                        extend_frame);
+            if (err < 0)
+                return err;
+        } else {
+            mps->opd_smoothing_mode = 0;
+            memset(mps->ott_idx[MPS_IPD], 0,
+                   sizeof(mps->ott_idx[MPS_IPD]));
         }
     }
 
@@ -1722,8 +1789,8 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
                 mps->smooth_time[i] = get_bits(gb, 2);
             if (mps->smooth_mode[i] >= 3) {
                 mps->freq_res_stride_smg[i] = get_bits(gb, 2);
-                int nb_data_bands = (nb_bands - 1);
-                nb_data_bands /= (mps_fr_stride_smg[mps->freq_res_stride_smg[i]] + 1);
+                int nb_data_bands = (nb_bands - 1) /
+                                    mps_fr_stride_smg[mps->freq_res_stride_smg[i]] + 1;
                 for (int j = 0; j < nb_data_bands; j++)
                     mps->smg_data[i][j] = get_bits1(gb);
             }
@@ -1752,14 +1819,19 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
 
     /* TSD data */
     if (mps->tsd_enable) {
-        mps->tsd_num_tr_slots = get_bits(gb, param_slot_bits - 1);
+        mps->tsd_num_tr_slots = get_bits(gb, param_slot_bits - 1) + 1;
         int tsd_pos[64];
-        decode_tsd(gb, tsd_pos, mps->tsd_num_tr_slots, nb_time_slots);
+        err = decode_tsd(gb, tsd_pos, mps->tsd_num_tr_slots, nb_time_slots);
+        if (err < 0)
+            return err;
         for (int i = 0; i < nb_time_slots; i++) {
+            mps->tsd_sep_data[i] = tsd_pos[i];
             mps->tsd_phase_data[i] = 0;
             if (tsd_pos[i])
                 mps->tsd_phase_data[i] = get_bits(gb, 3);
         }
+    } else {
+        memset(mps->tsd_sep_data, 0, sizeof(mps->tsd_sep_data));
     }
 
     return 0;
@@ -1832,6 +1904,11 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 
     us->common_window = 0;
 
+    /* Mps212 stereoConfigIndex 1 carries one core channel. Determine the
+     * coded channel count before reading the per-core core_mode flags. */
+    if (nb_channels > 1 && ec->stereo_config_index == 1)
+        core_nb_channels = 1;
+
     for (int ch = 0; ch < core_nb_channels; ch++) {
         SingleChannelElement *sce = &che->ch[ch];
         AACUsacElemData *ue = &sce->ue;
@@ -1841,10 +1918,6 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 
         ue->core_mode = get_bits1(gb);
     }
-
-    if (nb_channels > 1 && ec->stereo_config_index == 1)
-        core_nb_channels = 1;
-
     if (core_nb_channels == 2) {
         ret = decode_usac_stereo_info(ac, usac, ec, che, gb, indep_flag);
         if (ret)
@@ -1991,8 +2064,8 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
                                    usac->core_frame_len);
     }
 
-    /* The MPS212 upmix is not implemented, output the downmix on both channels */
-    if (sbr_ch < nb_channels)
+    /* The 24-band MPS212 renderer has already synthesized both outputs. */
+    if (sbr_ch < nb_channels && !(ec->sbr.ratio == 2 && us->mps.enabled))
         memcpy(che->ch[1].output, che->ch[0].output,
                ac->frame->nb_samples * sizeof(*che->ch[0].output));
 

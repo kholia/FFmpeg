@@ -1922,6 +1922,78 @@ static void sbr_qmf_analysis_24(const float *in, SBRData *data, int buf_idx)
     data->analysis_filterbank_coeff_24 = coeff_1 % 240;
 }
 
+/* MPS212's 20-band OTT mode uses the same 71-hybrid-band mapping and the
+ * same fine CLD/ICC quantizers as MPEG-4 Parametric Stereo.  Adapt the
+ * already decoded USAC parameters to FFmpeg's mature QMF-domain PS renderer.
+ * MPS IPD retains its 16-step resolution and is handled by the MPS-specific
+ * complex matrix path in aacps.c. */
+static void sbr_mps212_configure_ps(PSContext *ps, AACUsacMPSData *mps)
+{
+    PSCommonContext *pc = &ps->common;
+    int nb_env = mps->nb_param_sets;
+    const int extend = mps->param_sets[nb_env - 1] != 31;
+
+    pc->num_env_old = pc->num_env;
+    pc->is34bands_old = pc->is34bands;
+    pc->start = 1;
+    pc->enable_iid = 1;
+    pc->iid_quant = 1;
+    pc->nr_iid_par = 20;
+    pc->enable_icc = 1;
+    pc->icc_mode = 0;
+    pc->nr_icc_par = 20;
+    pc->enable_ipdopd = mps->phase_bands > 0;
+    pc->nr_ipdopd_par = mps->phase_bands;
+    pc->is34bands = 0;
+    pc->border_position[0] = -1;
+
+    for (int env = 0; env < nb_env; env++) {
+        pc->border_position[env + 1] = mps->param_sets[env];
+        for (int band = 0; band < 20; band++) {
+            pc->iid_par[env][band] = mps->ott_idx[MPS_CLD][env][band] - 15;
+            pc->icc_par[env][band] = mps->ott_idx[MPS_ICC][env][band];
+            pc->ipd_par[env][band] = band < mps->phase_bands ?
+                                     mps->ott_idx[MPS_IPD][env][band] : 0;
+            pc->opd_par[env][band] = 0;
+        }
+    }
+
+    if (extend) {
+        memcpy(pc->iid_par[nb_env], pc->iid_par[nb_env - 1],
+               sizeof(pc->iid_par[0]));
+        memcpy(pc->icc_par[nb_env], pc->icc_par[nb_env - 1],
+               sizeof(pc->icc_par[0]));
+        memcpy(pc->ipd_par[nb_env], pc->ipd_par[nb_env - 1],
+               sizeof(pc->ipd_par[0]));
+        memcpy(pc->opd_par[nb_env], pc->opd_par[nb_env - 1],
+               sizeof(pc->opd_par[0]));
+        pc->border_position[++nb_env] = 31;
+    }
+    pc->num_env = nb_env;
+    ps->mps212_phase = pc->enable_ipdopd;
+    ps->mps212_tsd = mps->tsd_enable;
+    for (int ts = 0; ts < PS_QMF_TIME_SLOTS; ts++) {
+        ps->mps212_tsd_sep[ts] = mps->tsd_sep_data[ts];
+        ps->mps212_tsd_phase[ts] = mps->tsd_phase_data[ts];
+    }
+}
+
+static void sbr_mps212_apply_dmx_gain(SpectralBandReplication *sbr,
+                                      int gain_idx)
+{
+    /* The SBR QMF domain used here has the reciprocal normalization of the
+     * MPEG Surround reference input.  Compensate bsFixedGainDMX here, before
+     * decorrelation, to preserve headroom and the signalled output level. */
+    static const float gain[8] = {
+        1.0f, 0.84089642f, 0.70710678f, 0.59460356f,
+        0.5f, 0.42044821f, 0.35355339f, 0.25f,
+    };
+
+    for (int ri = 0; ri < 2; ri++)
+        for (int ts = 0; ts < 38; ts++)
+            for (int band = 0; band < 64; band++)
+                sbr->X[0][ri][ts][band] *= gain[gain_idx];
+}
 
 #endif
 
@@ -2314,7 +2386,7 @@ static void sbr_apply(SpectralBandReplication *sbr, AVFixedDSPContext *fdsp,
 static void sbr_apply(SpectralBandReplication *sbr, AVFloatDSPContext *fdsp,
 #endif
                       int id_aac, int fl960, int downsampled, int ps,
-                      INTFLOAT *L, INTFLOAT *R)
+                      INTFLOAT *L, INTFLOAT *R, AACUsacMPSData *mps)
 {
     int ch;
     int nch = (id_aac == TYPE_CPE) ? 2 : 1;
@@ -2404,6 +2476,15 @@ static void sbr_apply(SpectralBandReplication *sbr, AVFloatDSPContext *fdsp,
         }
         nch = 2;
     }
+#if !USE_FIXED
+    else if (sbr->analysis_bands == 24 && mps && mps->enabled) {
+        sbr_mps212_configure_ps(&sbr->ps, mps);
+        sbr_mps212_apply_dmx_gain(sbr, mps->fixed_gain);
+        AAC_RENAME(ff_ps_apply)(&sbr->ps, sbr->X[0], sbr->X[1],
+                                sbr->kx[1] + sbr->m[1]);
+        nch = 2;
+    }
+#endif
 
 
     sbr_qmf_synthesis(sbr->mdct, sbr->mdct_fn, &sbr->dsp, fdsp,
@@ -2427,22 +2508,28 @@ void AAC_RENAME(ff_sbr_apply)(SpectralBandReplication *sbr, AVFloatDSPContext *f
                              int id_aac, int fl960, int downsampled, int ps,
                              INTFLOAT *L, INTFLOAT *R)
 {
-    sbr_apply(sbr, fdsp, id_aac, fl960, downsampled, ps, L, R);
+    sbr_apply(sbr, fdsp, id_aac, fl960, downsampled, ps, L, R, NULL);
 }
 
-static void apply_sbr(AACDecContext *ac, SpectralBandReplication *sbr,
+static void apply_sbr(AACDecContext *ac, ChannelElement *che,
+                      SpectralBandReplication *sbr,
                       int id_aac, int fl960, void *L, void *R)
 {
     int downsampled = ac->oc[1].m4ac.ext_sample_rate < sbr->sample_rate;
+#if !USE_FIXED
+    AACUsacMPSData *mps = sbr->analysis_bands == 24 ? &che->us.mps : NULL;
+#else
+    AACUsacMPSData *mps = NULL;
+#endif
 
     sbr_apply(sbr, ac->fdsp, id_aac, fl960, downsampled,
-              ac->oc[1].m4ac.ps == 1, L, R);
+              ac->oc[1].m4ac.ps == 1, L, R, mps);
 }
 
 void AAC_RENAME(ff_aac_sbr_apply)(AACDecContext *ac, ChannelElement *che,
                                   int id_aac, int fl960, void *L, void *R)
 {
-    apply_sbr(ac, get_sbr(che), id_aac, fl960, L, R);
+    apply_sbr(ac, che, get_sbr(che), id_aac, fl960, L, R);
 }
 
 int AAC_RENAME(ff_aac_sbr_repeat)(AACDecContext *ac, ChannelElement *che,
@@ -2459,7 +2546,7 @@ int AAC_RENAME(ff_aac_sbr_repeat)(AACDecContext *ac, ChannelElement *che,
         sbr = memcpy(*scratch, sbr, sizeof(*sbr));
     }
     sbr_repeat(ac, sbr, id_aac, fl960);
-    apply_sbr(ac, sbr, id_aac, fl960, che->ch[0].output, che->ch[1].output);
+    apply_sbr(ac, che, sbr, id_aac, fl960, che->ch[0].output, che->ch[1].output);
     return 0;
 }
 
