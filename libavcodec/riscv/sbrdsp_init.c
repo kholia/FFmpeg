@@ -30,7 +30,7 @@ void ff_sbr_autocorrelate_rvv(const float x[40][2], float phi[3][2][2]);
 void ff_sbr_hf_gen_rvv(float (*X_high)[2], const float (*X_low)[2],
                        const float alpha0[2], const float alpha1[2],
                        float bw, int start, int end);
-void ff_sbr_hf_g_filt_rvv(float (*Y)[2], const float (*X_high)[40][2],
+void ff_sbr_hf_g_filt_rvv(float (*Y)[2], const float (*X_high)[78][2],
                           const float *g_filt, int m_max, intptr_t ixh);
 void ff_sbr_hf_apply_noise_0_rvv(float (*Y)[2], const float *s,
                                  const float *f, int n, int kx, int max);

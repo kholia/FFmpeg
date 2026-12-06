@@ -35,6 +35,7 @@
 #include "libavutil/fixed_dsp.h"
 #include "libavutil/float_dsp.h"
 #include "libavutil/mem_internal.h"
+#include "libavutil/mcu_profile.h"
 #include "libavutil/tx.h"
 
 #include "aacps.h"
@@ -58,7 +59,13 @@ typedef struct SpectrumParameters {
     /** @} */
 } SpectrumParameters;
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+/* Ten 128-sample QMF history blocks.  The MCU synthesis path addresses this
+ * as a ring, so it needs no linearization/copy reserve. */
+#define SBR_SYNTHESIS_BUF_SIZE 1280
+#else
 #define SBR_SYNTHESIS_BUF_SIZE ((1280-128)*2)
+#endif
 
 /**
  * Spectral Band Replication per channel data
@@ -86,18 +93,41 @@ typedef struct SBRData {
      */
     DECLARE_ALIGNED(32, INTFLOAT, synthesis_filterbank_samples)[SBR_SYNTHESIS_BUF_SIZE];
     DECLARE_ALIGNED(32, INTFLOAT, analysis_filterbank_samples) [1312];
+    int                analysis_filterbank_pos_24;
+    int                analysis_filterbank_coeff_24;
+    int                analysis_filterbank_pos_16;
+    int                analysis_filterbank_coeff_16;
     int                synthesis_filterbank_samples_offset;
     ///l_APrev and l_A
     int                e_a[2];
     ///Chirp factors
     INTFLOAT              bw_array[5];
     ///QMF values of the original signal
-    INTFLOAT              W[2][32][32][2];
+    /* A 4:1 eSBR core has only 16 analysis bands. */
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    INTFLOAT              W[2][64][16][2];
+#else
+    INTFLOAT              W[2][64][32][2];
+#endif
     ///QMF output of the HF adjustor
     int                Ypos;
-    DECLARE_ALIGNED(16, INTFLOAT, Y)[2][38][64][2];
-    DECLARE_ALIGNED(16, AAC_FLOAT, g_temp)[42][48];
-    AAC_FLOAT          q_temp[42][48];
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    /* Mono synthesis consumes one current 64-slot frame.  Only the twelve
+     * terminal slots can cross the 4:1 eSBR frame boundary; retaining two
+     * complete 76-slot banks wasted 32 KiB. */
+    DECLARE_ALIGNED(16, INTFLOAT, Y)[76][64][2];
+    /* SBR smoothing is a five-tap FIR.  Store its four causal states rather
+     * than an 80-slot expanded gain/noise schedule. */
+    DECLARE_ALIGNED(16, AAC_FLOAT, g_temp)[4][48];
+    AAC_FLOAT          q_temp[4][48];
+    /* Oldest entry in the four-sample SBR smoothing history.  Keeping the
+     * history circular avoids shifting up to 1.5 KiB for every QMF slot. */
+    uint8_t            smooth_head;
+#else
+    DECLARE_ALIGNED(16, INTFLOAT, Y)[2][76][64][2];
+    DECLARE_ALIGNED(16, AAC_FLOAT, g_temp)[80][48];
+    AAC_FLOAT          q_temp[80][48];
+#endif
     uint8_t            s_indexmapped[9][48];
     ///Envelope scalefactors
     uint8_t            env_facs_q[9][48];
@@ -125,19 +155,39 @@ typedef struct SpectralBandReplication SpectralBandReplication;
  * aacsbr functions pointers
  */
 typedef struct AACSBRContext {
+#if defined(FFMPEG_STM32H743_DRM_MONO)
     int (*sbr_lf_gen)(SpectralBandReplication *sbr,
-                      INTFLOAT X_low[32][40][2], const INTFLOAT W[2][32][32][2],
+                      INTFLOAT X_low[16][78][2], const INTFLOAT W[2][64][16][2],
                       int buf_idx, int numTimeSlots);
-    void (*sbr_hf_assemble)(INTFLOAT Y1[38][64][2],
-                            const INTFLOAT X_high[64][40][2],
+    void (*sbr_hf_assemble)(INTFLOAT Y1[76][64][2],
+                            const INTFLOAT X_high[64][78][2],
                             SpectralBandReplication *sbr, SBRData *ch_data,
                             const int e_a[2]);
-    int (*sbr_x_gen)(SpectralBandReplication *sbr, INTFLOAT X[2][38][64],
-                     const INTFLOAT Y0[38][64][2], const INTFLOAT Y1[38][64][2],
-                     const INTFLOAT X_low[32][40][2], int ch, int numTimeSlots);
+#if !defined(FFMPEG_MCU_STREAMING_QMF)
+    int (*sbr_x_gen)(SpectralBandReplication *sbr, INTFLOAT X[2][70][64],
+                     const INTFLOAT Y0[12][64][2], const INTFLOAT Y1[76][64][2],
+                     const INTFLOAT X_low[16][78][2], int ch, int numTimeSlots);
+#endif
     void (*sbr_hf_inverse_filter)(SBRDSPContext *dsp,
                                   INTFLOAT (*alpha0)[2], INTFLOAT (*alpha1)[2],
-                                  const INTFLOAT X_low[32][40][2], int k0);
+                                  const INTFLOAT X_low[16][78][2], int k0,
+                                  int time_step);
+#else
+    int (*sbr_lf_gen)(SpectralBandReplication *sbr,
+                      INTFLOAT X_low[32][78][2], const INTFLOAT W[2][64][32][2],
+                      int buf_idx, int numTimeSlots);
+    void (*sbr_hf_assemble)(INTFLOAT Y1[76][64][2],
+                            const INTFLOAT X_high[64][78][2],
+                            SpectralBandReplication *sbr, SBRData *ch_data,
+                            const int e_a[2]);
+    int (*sbr_x_gen)(SpectralBandReplication *sbr, INTFLOAT X[2][70][64],
+                     const INTFLOAT Y0[76][64][2], const INTFLOAT Y1[76][64][2],
+                     const INTFLOAT X_low[32][78][2], int ch, int numTimeSlots);
+    void (*sbr_hf_inverse_filter)(SBRDSPContext *dsp,
+                                  INTFLOAT (*alpha0)[2], INTFLOAT (*alpha1)[2],
+                                  const INTFLOAT X_low[32][78][2], int k0,
+                                  int time_step);
+#endif
 } AACSBRContext;
 
 /**
@@ -147,8 +197,12 @@ struct SpectralBandReplication {
     int                sample_rate;
     int                start;
     int                ready_for_dequant;
+    int                frame_error;
+    int                frame_error_prev;
     int                id_aac;
     int                usac;
+    int                analysis_bands;
+    int                time_step;
     int                inter_tes; // USAC-only
     int                reset;
     SpectrumParameters spectrum_params;
@@ -173,8 +227,12 @@ struct SpectralBandReplication {
     unsigned           kx_and_m_pushed;
     ///The number of frequency bands in f_master
     AAC_SIGNE          n_master;
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    SBRData            data[1];
+#else
     SBRData            data[2];
     PSContext          ps;
+#endif
     ///N_Low and N_High respectively, the number of frequency bands for low and high resolution
     AAC_SIGNE          n[2];
     ///Number of noise floor bands
@@ -195,11 +253,21 @@ struct SpectralBandReplication {
     uint8_t            patch_num_subbands[6];
     uint8_t            patch_start_subband[6];
     ///QMF low frequency input to the HF generator
-    DECLARE_ALIGNED(16, INTFLOAT, X_low)[32][40][2];
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    DECLARE_ALIGNED(16, INTFLOAT, X_low)[16][78][2];
+#else
+    DECLARE_ALIGNED(16, INTFLOAT, X_low)[32][78][2];
+#endif
     ///QMF output of the HF generator
-    DECLARE_ALIGNED(16, INTFLOAT, X_high)[64][40][2];
+    DECLARE_ALIGNED(16, INTFLOAT, X_high)[64][78][2];
     ///QMF values of the reconstructed signal
-    DECLARE_ALIGNED(16, INTFLOAT, X)[2][2][38][64];
+#if !defined(FFMPEG_MCU_STREAMING_QMF)
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    DECLARE_ALIGNED(16, INTFLOAT, X)[1][2][70][64];
+#else
+    DECLARE_ALIGNED(16, INTFLOAT, X)[2][2][70][64];
+#endif
+#endif
     ///Zeroth coefficient used to filter the subband signals
     DECLARE_ALIGNED(16, INTFLOAT, alpha0)[64][2];
     ///First coefficient used to filter the subband signals

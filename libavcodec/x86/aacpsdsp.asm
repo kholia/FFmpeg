@@ -167,7 +167,7 @@ align 16
     RET
 
 ;**********************************************************
-;void ps_hybrid_analysis_ileave_sse(float out[2][38][64],
+;void ps_hybrid_analysis_ileave_sse(float out[2][70][64],
 ;                                   float (*in)[32][2],
 ;                                   int i, int len)
 ;**********************************************************
@@ -191,7 +191,7 @@ cglobal ps_hybrid_analysis_ileave, 3, 7, 5, out, in, i, len, in0, in1, tmp
 align 16
 .loop16:
     mov               in0q, inq
-    mov               in1q, 38*64*4
+    mov               in1q, 70*64*4
     add               in1q, in0q
     mov               tmpd, lend
 
@@ -219,7 +219,7 @@ align 16
 align 16
 .loop8:
     mov               in0q, inq
-    mov               in1q, 38*64*4
+    mov               in1q, 70*64*4
     add               in1q, in0q
     mov               tmpd, lend
 
@@ -246,7 +246,7 @@ align 16
 align 16
 .loop4:
     mov               in0q, inq
-    mov               in1q, 38*64*4
+    mov               in1q, 70*64*4
     add               in1q, in0q
     mov               tmpd, lend
 
@@ -273,7 +273,7 @@ align 16
     RET
 
 ;***********************************************************
-;void ps_hybrid_synthesis_deint_sse4(float out[2][38][64],
+;void ps_hybrid_synthesis_deint_sse4(float out[2][70][64],
 ;                                    float (*in)[32][2],
 ;                                    int i, int len)
 ;***********************************************************
@@ -302,7 +302,7 @@ cglobal ps_hybrid_synthesis_deint, 3, 7, 5, out, in, i, len, out0, out1, tmp
 align 16
 .loop16:
     mov              out0q, outq
-    mov              out1q, 38*64*4
+    mov              out1q, 70*64*4
     add              out1q, out0q
     mov               tmpd, lend
 
@@ -330,7 +330,7 @@ align 16
 align 16
 .loop8:
     mov              out0q, outq
-    mov              out1q, 38*64*4
+    mov              out1q, 70*64*4
     add              out1q, out0q
     mov               tmpd, lend
 
@@ -357,7 +357,7 @@ align 16
 align 16
 .loop4:
     mov              out0q, outq
-    mov              out1q, 38*64*4
+    mov              out1q, 70*64*4
     add              out1q, out0q
     mov               tmpd, lend
 

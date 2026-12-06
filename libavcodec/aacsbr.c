@@ -87,7 +87,12 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
 {
     int k, e;
     int ch;
-    static const double exp2_tab[2] = {1, M_SQRT2};
+    static const float exp2_tab[2] = {1.0f, 1.4142135623730951f};
+
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    const int channels = 1;
+#else
+    const int channels = (id_aac == TYPE_CPE) + 1;
     if (id_aac == TYPE_CPE && sbr->bs_coupling) {
         int pan_offset = sbr->data[0].bs_amp_res ? 12 : 24;
         for (e = 1; e <= sbr->data[0].bs_num_env; e++) {
@@ -103,7 +108,7 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
                     temp2 = exp2fi((pan_offset - sbr->data[1].env_facs_q[e][k])>>1) *
                             exp2_tab[(pan_offset - sbr->data[1].env_facs_q[e][k]) & 1];
                 }
-                if (temp1 > 1E20) {
+                if (temp1 > 1.0e20f) {
                     av_log(NULL, AV_LOG_ERROR, "envelope scalefactor overflow in dequant\n");
                     temp1 = 1;
                 }
@@ -117,32 +122,34 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
                 float temp1 = exp2fi(NOISE_FLOOR_OFFSET - sbr->data[0].noise_facs_q[e][k] + 1);
                 float temp2 = exp2fi(12 - sbr->data[1].noise_facs_q[e][k]);
                 float fac;
-                av_assert0(temp1 <= 1E20);
+                av_assert0(temp1 <= 1.0e20f);
                 fac = temp1 / (1.0f + temp2);
                 sbr->data[0].noise_facs[e][k] = fac;
                 sbr->data[1].noise_facs[e][k] = fac * temp2;
             }
         }
-    } else { // SCE or one non-coupled CPE
-        for (ch = 0; ch < (id_aac == TYPE_CPE) + 1; ch++) {
-            for (e = 1; e <= sbr->data[ch].bs_num_env; e++)
-                for (k = 0; k < sbr->n[sbr->data[ch].bs_freq_res[e]]; k++){
-                    if (sbr->data[ch].bs_amp_res)
-                        sbr->data[ch].env_facs[e][k] = exp2fi(sbr->data[ch].env_facs_q[e][k] + 6);
-                    else
-                        sbr->data[ch].env_facs[e][k] = exp2fi((sbr->data[ch].env_facs_q[e][k]>>1) + 6)
-                                                       * exp2_tab[sbr->data[ch].env_facs_q[e][k] & 1];
-                    if (sbr->data[ch].env_facs[e][k] > 1E20) {
-                        av_log(NULL, AV_LOG_ERROR, "envelope scalefactor overflow in dequant\n");
-                        sbr->data[ch].env_facs[e][k] = 1;
-                    }
-                }
+        return;
+    }
+#endif
 
-            for (e = 1; e <= sbr->data[ch].bs_num_noise; e++)
-                for (k = 0; k < sbr->n_q; k++)
-                    sbr->data[ch].noise_facs[e][k] =
-                        exp2fi(NOISE_FLOOR_OFFSET - sbr->data[ch].noise_facs_q[e][k]);
-        }
+    for (ch = 0; ch < channels; ch++) {
+        for (e = 1; e <= sbr->data[ch].bs_num_env; e++)
+            for (k = 0; k < sbr->n[sbr->data[ch].bs_freq_res[e]]; k++){
+                if (sbr->data[ch].bs_amp_res)
+                    sbr->data[ch].env_facs[e][k] = exp2fi(sbr->data[ch].env_facs_q[e][k] + 6);
+                else
+                    sbr->data[ch].env_facs[e][k] = exp2fi((sbr->data[ch].env_facs_q[e][k]>>1) + 6)
+                                                   * exp2_tab[sbr->data[ch].env_facs_q[e][k] & 1];
+                if (sbr->data[ch].env_facs[e][k] > 1.0e20f) {
+                    av_log(NULL, AV_LOG_ERROR, "envelope scalefactor overflow in dequant\n");
+                    sbr->data[ch].env_facs[e][k] = 1;
+                }
+            }
+
+        for (e = 1; e <= sbr->data[ch].bs_num_noise; e++)
+            for (k = 0; k < sbr->n_q; k++)
+                sbr->data[ch].noise_facs[e][k] =
+                    exp2fi(NOISE_FLOOR_OFFSET - sbr->data[ch].noise_facs_q[e][k]);
     }
 }
 
@@ -150,16 +157,66 @@ static void sbr_dequant(SpectralBandReplication *sbr, int id_aac)
  * (14496-3 sp04 p214)
  * Warning: This routine does not seem numerically stable.
  */
-static void sbr_hf_inverse_filter(SBRDSPContext *dsp,
+static FFMPEG_MCU_ITCM void sbr_hf_inverse_filter(SBRDSPContext *dsp,
                                   float (*alpha0)[2], float (*alpha1)[2],
-                                  const float X_low[32][40][2], int k0)
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+                                  const float X_low[16][78][2], int k0,
+#else
+                                  const float X_low[32][78][2], int k0,
+#endif
+                                  int time_step)
 {
     int k;
     for (k = 0; k < k0; k++) {
         LOCAL_ALIGNED_16(float, phi, [3], [2][2]);
         float dk;
 
-        dsp->autocorrelate(X_low[k], phi);
+        if (time_step == 4) {
+            float real_sum2 = X_low[k][0][0] * X_low[k][2][0] +
+                              X_low[k][0][1] * X_low[k][2][1];
+            float imag_sum2 = X_low[k][0][0] * X_low[k][2][1] -
+                              X_low[k][0][1] * X_low[k][2][0];
+            float real_sum1 = 0.0f;
+            float imag_sum1 = 0.0f;
+            float real_sum0 = 0.0f;
+
+            /* 4:1 USAC eSBR uses a 76-sample covariance window.  The two
+             * predictor taps make the corresponding X_low extent 78. */
+            for (int i = 1; i < 76; i++) {
+                real_sum0 += X_low[k][i][0] * X_low[k][i    ][0] +
+                             X_low[k][i][1] * X_low[k][i    ][1];
+                real_sum1 += X_low[k][i][0] * X_low[k][i + 1][0] +
+                             X_low[k][i][1] * X_low[k][i + 1][1];
+                imag_sum1 += X_low[k][i][0] * X_low[k][i + 1][1] -
+                             X_low[k][i][1] * X_low[k][i + 1][0];
+                real_sum2 += X_low[k][i][0] * X_low[k][i + 2][0] +
+                             X_low[k][i][1] * X_low[k][i + 2][1];
+                imag_sum2 += X_low[k][i][0] * X_low[k][i + 2][1] -
+                             X_low[k][i][1] * X_low[k][i + 2][0];
+            }
+            phi[0][1][0] = real_sum2;
+            phi[0][1][1] = imag_sum2;
+            phi[2][1][0] = real_sum0 +
+                           X_low[k][0][0] * X_low[k][0][0] +
+                           X_low[k][0][1] * X_low[k][0][1];
+            phi[1][0][0] = real_sum0 +
+                           X_low[k][76][0] * X_low[k][76][0] +
+                           X_low[k][76][1] * X_low[k][76][1];
+            phi[1][1][0] = real_sum1 +
+                           X_low[k][0][0] * X_low[k][1][0] +
+                           X_low[k][0][1] * X_low[k][1][1];
+            phi[1][1][1] = imag_sum1 +
+                           X_low[k][0][0] * X_low[k][1][1] -
+                           X_low[k][0][1] * X_low[k][1][0];
+            phi[0][0][0] = real_sum1 +
+                           X_low[k][76][0] * X_low[k][77][0] +
+                           X_low[k][76][1] * X_low[k][77][1];
+            phi[0][0][1] = imag_sum1 +
+                           X_low[k][76][0] * X_low[k][77][1] -
+                           X_low[k][76][1] * X_low[k][77][0];
+        } else {
+            dsp->autocorrelate(X_low[k], phi);
+        }
 
         dk =  phi[2][1][0] * phi[1][0][0] -
              (phi[1][1][0] * phi[1][1][0] + phi[1][1][1] * phi[1][1][1]) / 1.000001f;
@@ -262,6 +319,12 @@ static void sbr_gain_calc(SpectralBandReplication *sbr,
             }
             gain_max = limgain[sbr->bs_limiter_gains] * sqrtf((FLT_EPSILON + sum[0]) / (FLT_EPSILON + sum[1]));
             gain_max = FFMIN(100000.f, gain_max);
+            /* FDK limits the energy gain to 0.5 * 2^1 for a concealed SBR
+             * frame and its overlap successor.  In this floating-point path
+             * gain_max is already an amplitude gain, so the equivalent limit
+             * is exactly one. */
+            if (sbr->frame_error || sbr->frame_error_prev)
+                gain_max = FFMIN(1.0f, gain_max);
             for (m = sbr->f_tablelim[k] - sbr->kx[1]; m < sbr->f_tablelim[k + 1] - sbr->kx[1]; m++) {
                 float q_m_max   = sbr->q_m[e][m] * gain_max / sbr->gain[e][m];
                 sbr->q_m[e][m]  = FFMIN(sbr->q_m[e][m], q_m_max);
@@ -286,8 +349,8 @@ static void sbr_gain_calc(SpectralBandReplication *sbr,
 }
 
 /// Assembling HF Signals (14496-3 sp04 p220)
-static void sbr_hf_assemble(float Y1[38][64][2],
-                            const float X_high[64][40][2],
+static FFMPEG_MCU_ITCM void sbr_hf_assemble(float Y1[76][64][2],
+                            const float X_high[64][78][2],
                             SpectralBandReplication *sbr, SBRData *ch_data,
                             const int e_a[2])
 {
@@ -305,36 +368,69 @@ static void sbr_hf_assemble(float Y1[38][64][2],
     float (*g_temp)[48] = ch_data->g_temp, (*q_temp)[48] = ch_data->q_temp;
     int indexnoise = ch_data->f_indexnoise;
     int indexsine  = ch_data->f_indexsine;
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    unsigned smooth_head = ch_data->smooth_head;
+#endif
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    if (sbr->reset && h_SL) {
+        smooth_head = 0;
+        for (i = 0; i < 4; i++) {
+            memcpy(g_temp[i], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
+            memcpy(q_temp[i], sbr->q_m[0], m_max * sizeof(sbr->q_m[0][0]));
+        }
+    }
+#else
     if (sbr->reset) {
         for (i = 0; i < h_SL; i++) {
-            memcpy(g_temp[i + 2*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
-            memcpy(q_temp[i + 2*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
+            memcpy(g_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->gain[0], m_max * sizeof(sbr->gain[0][0]));
+            memcpy(q_temp[i + sbr->time_step*ch_data->t_env[0]], sbr->q_m[0],  m_max * sizeof(sbr->q_m[0][0]));
         }
     } else if (h_SL) {
         for (i = 0; i < 4; i++) {
-            memcpy(g_temp[i + 2 * ch_data->t_env[0]],
-                   g_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(g_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   g_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(g_temp[0]));
-            memcpy(q_temp[i + 2 * ch_data->t_env[0]],
-                   q_temp[i + 2 * ch_data->t_env_num_env_old],
+            memcpy(q_temp[i + sbr->time_step * ch_data->t_env[0]],
+                   q_temp[i + sbr->time_step * ch_data->t_env_num_env_old],
                    sizeof(q_temp[0]));
         }
     }
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             memcpy(g_temp[h_SL + i], sbr->gain[e], m_max * sizeof(sbr->gain[0][0]));
             memcpy(q_temp[h_SL + i], sbr->q_m[e],  m_max * sizeof(sbr->q_m[0][0]));
         }
     }
+#endif
 
     for (e = 0; e < ch_data->bs_num_env; e++) {
-        for (i = 2 * ch_data->t_env[e]; i < 2 * ch_data->t_env[e + 1]; i++) {
+        for (i = sbr->time_step * ch_data->t_env[e];
+             i < sbr->time_step * ch_data->t_env[e + 1]; i++) {
             LOCAL_ALIGNED_16(float, g_filt_tab, [48]);
             LOCAL_ALIGNED_16(float, q_filt_tab, [48]);
             float *g_filt, *q_filt;
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+            if (h_SL && e != e_a[0] && e != e_a[1]) {
+                g_filt = g_filt_tab;
+                q_filt = q_filt_tab;
+                for (m = 0; m < m_max; m++) {
+                    g_filt[m] = sbr->gain[e][m] * h_smooth[0];
+                    q_filt[m] = sbr->q_m[e][m] * h_smooth[0];
+                    for (j = 1; j <= 4; j++) {
+                        const unsigned hist = (smooth_head + 4 - j) & 3;
+                        g_filt[m] += g_temp[hist][m] * h_smooth[j];
+                        q_filt[m] += q_temp[hist][m] * h_smooth[j];
+                    }
+                }
+            } else {
+                g_filt = sbr->gain[e];
+                q_filt = h_SL ? q_temp[smooth_head] : sbr->q_m[e];
+            }
+#else
             if (h_SL && e != e_a[0] && e != e_a[1]) {
                 g_filt = g_filt_tab;
                 q_filt = q_filt_tab;
@@ -351,9 +447,20 @@ static void sbr_hf_assemble(float Y1[38][64][2],
                 g_filt = g_temp[i + h_SL];
                 q_filt = q_temp[i];
             }
+#endif
 
-            sbr->dsp.hf_g_filt(Y1[i] + kx, X_high + kx, g_filt, m_max,
-                               i + ENVELOPE_ADJUSTMENT_OFFSET);
+            if (sbr->time_step == 4) {
+                const int ixh = i + ENVELOPE_ADJUSTMENT_OFFSET;
+                for (m = 0; m < m_max; m++) {
+                    Y1[i][kx + m][0] = X_high[kx + m][ixh][0] * g_filt[m];
+                    Y1[i][kx + m][1] = X_high[kx + m][ixh][1] * g_filt[m];
+                }
+            } else {
+                sbr->dsp.hf_g_filt(Y1[i] + kx,
+                                   X_high + kx,
+                                   g_filt, m_max,
+                                   i + ENVELOPE_ADJUSTMENT_OFFSET);
+            }
 
             if (e != e_a[0] && e != e_a[1]) {
                 sbr->dsp.hf_apply_noise[indexsine](Y1[i] + kx, sbr->s_m[e],
@@ -374,10 +481,22 @@ static void sbr_hf_assemble(float Y1[38][64][2],
             }
             indexnoise = (indexnoise + m_max) & 0x1ff;
             indexsine = (indexsine + 1) & 3;
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+            if (h_SL) {
+                memcpy(g_temp[smooth_head], sbr->gain[e],
+                       m_max * sizeof(g_temp[0][0]));
+                memcpy(q_temp[smooth_head], sbr->q_m[e],
+                       m_max * sizeof(q_temp[0][0]));
+                smooth_head = (smooth_head + 1) & 3;
+            }
+#endif
         }
     }
     ch_data->f_indexnoise = indexnoise;
     ch_data->f_indexsine  = indexsine;
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    ch_data->smooth_head = smooth_head;
+#endif
 }
 
 #include "aacsbr_template.c"

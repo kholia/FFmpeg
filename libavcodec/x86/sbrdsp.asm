@@ -84,7 +84,7 @@ cglobal sbr_sum_square, 2, 3, 6
 %endif
     RET
 
-%define STEP  40*4*2
+%define STEP  78*4*2
 cglobal sbr_hf_g_filt, 5, 6, 5
     lea         r1, [r1 + 8*r4] ; offset by ixh elements into X_high
     mov         r5, r3

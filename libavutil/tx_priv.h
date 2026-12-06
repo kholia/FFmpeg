@@ -193,6 +193,14 @@ typedef struct FFTXCodeletOptions {
 /* Maximum amount of subtransform functions, subtransforms and factors. Arbitrary. */
 #define TX_MAX_SUB 4
 
+#if defined(FFMPEG_MCU_DRM_MONO)
+/* Scalar AAC/USAC codelets need at most two child contexts. Keep the
+ * independent factor and dispatch-array bounds unchanged. */
+#define TX_SUB_CONTEXTS 2
+#else
+#define TX_SUB_CONTEXTS TX_MAX_SUB
+#endif
+
 /* Maximum number of returned results for ff_tx_decompose_length. Arbitrary. */
 #define TX_MAX_DECOMPOSITIONS 512
 

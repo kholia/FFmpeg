@@ -103,7 +103,7 @@ function ff_ps_hybrid_synthesis_deint_neon, export=1
         rsb             r2,  r2,  #64
         mov             r5,  #64*4
         mov             lr,  r0
-        add             r4,  r0,  #38*64*4
+        add             r4,  r0,  #70*64*4
         mov             r12, r3
 2:
         vld1.32         {d0,d1},  [r1,:128]!
@@ -119,7 +119,7 @@ function ff_ps_hybrid_synthesis_deint_neon, export=1
         bne             6f
 1:
         mov             lr,  r0
-        add             r4,  r0,  #38*64*4
+        add             r4,  r0,  #70*64*4
         add             r6,  r1,  #  32*2*4
         add             r7,  r1,  #2*32*2*4
         add             r8,  r1,  #3*32*2*4
@@ -142,7 +142,7 @@ function ff_ps_hybrid_synthesis_deint_neon, export=1
         pop             {r4-r8,pc}
 6:
         mov             lr,  r0
-        add             r4,  r0,  #38*64*4
+        add             r4,  r0,  #70*64*4
         add             r6,  r1,  #32*2*4
         mov             r12, r3
 2:

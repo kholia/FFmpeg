@@ -36,6 +36,7 @@
 #include "libavutil/float_dsp.h"
 #include "libavutil/fixed_dsp.h"
 #include "libavutil/mem_internal.h"
+#include "libavutil/mcu_profile.h"
 #include "libavutil/tx.h"
 
 #include "libavcodec/aac.h"
@@ -128,11 +129,20 @@ typedef struct LongTermPrediction {
     int8_t used[MAX_LTP_LONG_SFB];
 } LongTermPrediction;
 
+typedef struct AACUsacFacData {
+    uint8_t gain;
+    uint8_t length;
+    int16_t coeffs[128];
+} AACUsacFacData;
+
 /* Per channel core mode */
 typedef struct AACUsacElemData {
     uint8_t core_mode;
     uint8_t scale_factor_grouping;
     uint8_t tns_data_present;
+
+    /* Causal history for the USAC 8:3 core-rate fallback resampler. */
+    float resample_8_3_history[3];
 
     /* Timewarping ratio */
 #define NUM_TW_NODES 16
@@ -146,6 +156,43 @@ typedef struct AACUsacElemData {
         uint8_t core_mode_last : 1;
         uint8_t fac_data_present : 1;
 
+        uint8_t mode[4];
+        uint8_t tcx_noise_factor[4];
+        uint8_t tcx_global_gain[4];
+        uint8_t acelp_mean_energy[4];
+        uint8_t acelp_ltp_filtering[16];
+        uint8_t acelp_gain[16];
+        uint16_t acelp_pitch[16];
+        uint16_t acelp_codebook[16][8];
+        int32_t lpc_indices[110];
+        int nb_lpc_indices;
+        float lsf[5][16];
+        float lsf_prev[16];
+
+        /* USAC LPD works with a synthesis delay of frame_length / 2 - 64.
+         * Keeping the maximum delay here also makes the preceding TCX
+         * samples available to the FAC and ACELP state conversion at a
+         * packet boundary. */
+        float synthesis_history[448];
+
+        /* Last two LP filters used by the preceding LPD division.  FAC uses
+         * both filters when it converts the past synthesis into ACELP's
+         * adaptive-codebook domain. */
+        float acelp_lpc_prev[2][17];
+
+        float acelp_excitation[320];
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+        /* Oldest sample / next write position in the excitation history. */
+        uint16_t acelp_excitation_pos;
+#endif
+        float acelp_synthesis[16];
+        float acelp_deemphasis;
+        float acelp_gain_threshold;
+        float fac_gain;
+        float fac_fd_data[32];
+
+        AACUsacFacData fac[4];
+
         int last_lpd_mode;
     } ldp;
 
@@ -155,10 +202,7 @@ typedef struct AACUsacElemData {
         uint8_t offset : 5;
     } noise;
 
-    struct {
-        uint8_t gain;
-        uint32_t kv[8 /* (1024 / 16) / 8 */][8];
-    } fac;
+    AACUsacFacData fac;
 
     AACArithState ac;
 } AACUsacElemData;
@@ -203,12 +247,19 @@ typedef struct TemporalNoiseShaping {
 typedef struct ChannelCoupling {
     enum CouplingPoint coupling_point;  ///< The point during decoding at which coupling is applied.
     int num_coupled;       ///< number of target elements
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    enum RawDataBlockType type[1];
+    int id_select[1];
+    int ch_select[1];
+    INTFLOAT_UNION(gain, [1][1]);
+#else
     enum RawDataBlockType type[8];   ///< Type of channel element to be coupled - SCE or CPE.
     int id_select[8];      ///< element id
     int ch_select[8];      /**< [0] shared list of gains; [1] list of gains for right channel;
                             *   [2] list of gains for left channel; [3] lists of gains for both channels
                             */
     INTFLOAT_UNION(gain, [16][120]);
+#endif
 } ChannelCoupling;
 
 /**
@@ -224,7 +275,11 @@ typedef struct SingleChannelElement {
     INTFLOAT_ALIGNED_UNION(32, coeffs,    1024);    ///< coefficients for IMDCT, maybe processed
     INTFLOAT_ALIGNED_UNION(32, prev_coeffs, 1024);  ///< unscaled previous contents of coeffs[] for USAC
     INTFLOAT_ALIGNED_UNION(32, saved,     1536);    ///< overlap
-    INTFLOAT_ALIGNED_UNION(32, ret_buf,   2048);    ///< PCM output buffer
+    INTFLOAT_ALIGNED_UNION(32, ret_buf,   4096);    ///< PCM output buffer
+    /* USAC reuses this storage as bounded synthesis scratch in the LPD
+     * ACELP/TCX paths and in the 8:3 core resampler.  It is not merely
+     * MPEG-4 AAC long-term-prediction history, so the mono MCU profile must
+     * retain it as well. */
     INTFLOAT_ALIGNED_UNION(16, ltp_state, 3072);    ///< time signal for LTP
     union {
         struct PredictorStateFixed *RENAME_FIXED(predictor_state);
@@ -237,6 +292,13 @@ typedef struct SingleChannelElement {
 } SingleChannelElement;
 
 typedef struct AACUsacMPSData {
+    /* Configuration copied here so the QMF renderer does not need to retain
+     * a pointer into the AudioSpecificConfig. */
+    int enabled;
+    int nb_bands;
+    int phase_bands;
+    int fixed_gain;
+
     /* Framing */
     int framing_type;
     int nb_param_sets;
@@ -260,6 +322,7 @@ typedef struct AACUsacMPSData {
     int16_t temp_shape_data[MPS_MAX_TIME_SLOTS];
 
     int tsd_num_tr_slots;
+    bool tsd_sep_data[64];
     int tsd_phase_data[64];
 } AACUsacMPSData;
 
@@ -280,6 +343,15 @@ typedef struct AACUsacStereo {
 
     AACUsacMPSData mps;
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    INTFLOAT_ALIGNED_UNION(32, alpha_q_re, 1);
+    INTFLOAT_ALIGNED_UNION(32, alpha_q_im, 1);
+    INTFLOAT_ALIGNED_UNION(32, prev_alpha_q_re, 1);
+    INTFLOAT_ALIGNED_UNION(32, prev_alpha_q_im, 1);
+    INTFLOAT_ALIGNED_UNION(32, dmix_re, 1);
+    INTFLOAT_ALIGNED_UNION(32, prev_dmix_re, 1);
+    INTFLOAT_ALIGNED_UNION(32, dmix_im, 1);
+#else
     INTFLOAT_ALIGNED_UNION(32, alpha_q_re, 1024);
     INTFLOAT_ALIGNED_UNION(32, alpha_q_im, 1024);
     INTFLOAT_ALIGNED_UNION(32, prev_alpha_q_re, 1024);
@@ -288,6 +360,7 @@ typedef struct AACUsacStereo {
     INTFLOAT_ALIGNED_UNION(32, dmix_re, 1024);
     INTFLOAT_ALIGNED_UNION(32, prev_dmix_re, 1024); /* Recalculated on every frame */
     INTFLOAT_ALIGNED_UNION(32, dmix_im, 1024); /* Final prediction data */
+#endif
 } AACUsacStereo;
 
 /**
@@ -299,12 +372,20 @@ typedef struct ChannelElement {
     uint8_t max_sfb_ste;      ///< (USAC) Maximum of both max_sfb values
     uint8_t ms_mask[128];     ///< Set if mid/side stereo is used for each scalefactor window band
     // shared
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    SingleChannelElement ch[1];
+#else
     SingleChannelElement ch[2];
+#endif
     // CCE specific
     ChannelCoupling coup;
     // USAC stereo coupling data
     AACUsacStereo us;
 } ChannelElement;
+
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+void *ffmpeg_stm32_mono_frame_buffer(void *channel_element);
+#endif
 
 typedef struct AACUSACLoudnessInfo {
     uint8_t drc_set_id : 6;
@@ -542,6 +623,14 @@ struct AACDecContext {
     AVTXContext *mdct960;
     AVTXContext *mdct1024;
     AVTXContext *mdct_ltp;
+    AVTXContext *tcx_fft48;
+    AVTXContext *tcx_fft64;
+    AVTXContext *tcx_fft96;
+    AVTXContext *tcx_fft128;
+    AVTXContext *tcx_fft192;
+    AVTXContext *tcx_fft256;
+    AVTXContext *tcx_fft384;
+    AVTXContext *tcx_fft512;
 
     av_tx_fn mdct96_fn;
     av_tx_fn mdct120_fn;
@@ -552,6 +641,14 @@ struct AACDecContext {
     av_tx_fn mdct960_fn;
     av_tx_fn mdct1024_fn;
     av_tx_fn mdct_ltp_fn;
+    av_tx_fn tcx_fft48_fn;
+    av_tx_fn tcx_fft64_fn;
+    av_tx_fn tcx_fft96_fn;
+    av_tx_fn tcx_fft128_fn;
+    av_tx_fn tcx_fft192_fn;
+    av_tx_fn tcx_fft256_fn;
+    av_tx_fn tcx_fft384_fn;
+    av_tx_fn tcx_fft512_fn;
     union {
         AVFixedDSPContext *RENAME_FIXED(fdsp);
         AVFloatDSPContext *fdsp;
@@ -583,6 +680,12 @@ struct AACDecContext {
      */
     int target_level;
     int warned_loudness_missing;
+
+#define USAC_MAX_AUDIO_PREROLL_CONFIG 285
+    uint8_t audio_preroll_config[USAC_MAX_AUDIO_PREROLL_CONFIG];
+    uint16_t audio_preroll_config_len;
+    uint8_t audio_preroll_config_valid;
+    uint8_t sbr_concealed;
 
     OutputConfiguration oc[2];
     int warned_num_aac_frames;

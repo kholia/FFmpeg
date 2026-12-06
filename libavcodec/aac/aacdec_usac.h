@@ -31,6 +31,11 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
 
 int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc);
 
+int ff_aac_usac_decode_spectrum(AACDecContext *ac, float coef[1024],
+                                GetBitContext *gb, AACArithState *state,
+                                int reset, uint16_t len, uint16_t ncoeffs,
+                                int dequantize);
+
 int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
                              GetBitContext *gb, int *got_frame_ptr);
 

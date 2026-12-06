@@ -440,8 +440,13 @@ static void add_level(VLC_MULTI_ELEM *table, const int is16bit,
             code = curcode + (buf[t].code >> curlen);
             newlimit = curlimit - l;
             l  += curlen;
-            if (is16bit) info.val16[curlevel] = sym;
-            else info.val8[curlevel] = sym&0xFF;
+            if (is16bit) {
+                if ((unsigned)curlevel >= FF_ARRAY_ELEMS(info.val16))
+                    return;
+                info.val16[curlevel] = sym;
+            } else {
+                info.val8[curlevel] = sym & 0xFF;
+            }
 
             if (curlevel) { // let's not add single entries
                 uint32_t val = code >> (32 - numbits);

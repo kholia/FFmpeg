@@ -20,6 +20,7 @@
 #include "intmath.h"
 #include "cpu.h"
 #include "mem.h"
+#include "mcu_profile.h"
 #include "qsort.h"
 #include "bprint.h"
 
@@ -267,7 +268,7 @@ static void reset_ctx(AVTXContext *s, int free_sub)
         return;
 
     if (s->sub)
-        for (int i = 0; i < TX_MAX_SUB; i++)
+        for (int i = 0; i < TX_SUB_CONTEXTS; i++)
             reset_ctx(&s->sub[i], free_sub + 1);
 
     if (s->cd_self && s->cd_self->uninit)
@@ -339,8 +340,14 @@ static const FFTXCodelet * const ff_tx_null_list[] = {
 /* Array of all compiled codelet lists. Order is irrelevant. */
 static const FFTXCodelet * const * const codelet_list[] = {
     ff_tx_codelet_list_float_c,
+#if !defined(FFMPEG_MCU_SMALL_TX)
+    /* The Cortex-M7 xHE-AAC profile is float-only. Keeping these references
+     * makes the static linker retain the complete double and fixed-point
+     * transform registries (about 770 KiB of writable tables) even though no
+     * decoder call can select them. */
     ff_tx_codelet_list_double_c,
     ff_tx_codelet_list_int32_c,
+#endif
     ff_tx_null_list,
 #if HAVE_X86ASM
     ff_tx_codelet_list_float_x86,
@@ -541,7 +548,9 @@ int ff_tx_gen_default_map(AVTXContext *s, FFTXCodeletOptions *opts)
     return 0;
 }
 
-#if !CONFIG_SMALL
+#if !CONFIG_SMALL && !defined(FFMPEG_MCU_DRM_MONO)
+/* MCU: codec opens re-init every SBR/TCX transform; building these debug
+ * descriptions via av_bprintf per av_tx_init is pure overhead on the V5F. */
 static void print_flags(AVBPrint *bp, uint64_t f)
 {
     int prev = 0;
@@ -719,9 +728,14 @@ av_cold int ff_tx_init_subtx(AVTXContext *s, enum AVTXType type,
     unsigned int cd_matches_size = 0;
     int codelet_list_idx = codelet_list_num;
     int nb_cd_matches = 0;
-#if !CONFIG_SMALL
+#if !CONFIG_SMALL && !defined(FFMPEG_MCU_DRM_MONO)
+/* MCU: codec opens re-init every SBR/TCX transform; building these debug
+ * descriptions via av_bprintf per av_tx_init is pure overhead on the V5F. */
     AVBPrint bp;
 #endif
+
+    if (s->nb_sub >= TX_SUB_CONTEXTS)
+        return AVERROR(ENOSYS);
 
     /* We still accept functions marked with SLOW, even if the CPU is
      * marked with the same flag, but we give them lower priority. */
@@ -798,7 +812,9 @@ av_cold int ff_tx_init_subtx(AVTXContext *s, enum AVTXType type,
         }
     }
 
-#if !CONFIG_SMALL
+#if !CONFIG_SMALL && !defined(FFMPEG_MCU_DRM_MONO)
+/* MCU: codec opens re-init every SBR/TCX transform; building these debug
+ * descriptions via av_bprintf per av_tx_init is pure overhead on the V5F. */
     /* Print debugging info */
     av_bprint_init(&bp, 0, AV_BPRINT_SIZE_AUTOMATIC);
     av_bprintf(&bp, "For transform of length %i, %s, ", len,
@@ -817,7 +833,9 @@ av_cold int ff_tx_init_subtx(AVTXContext *s, enum AVTXType type,
     /* Sort the list */
     AV_QSORT(cd_matches, nb_cd_matches, TXCodeletMatch, cmp_matches);
 
-#if !CONFIG_SMALL
+#if !CONFIG_SMALL && !defined(FFMPEG_MCU_DRM_MONO)
+/* MCU: codec opens re-init every SBR/TCX transform; building these debug
+ * descriptions via av_bprintf per av_tx_init is pure overhead on the V5F. */
     av_log(NULL, AV_LOG_TRACE, "%s\n", bp.str);
 
     for (int i = 0; i < nb_cd_matches; i++) {
@@ -827,7 +845,7 @@ av_cold int ff_tx_init_subtx(AVTXContext *s, enum AVTXType type,
 #endif
 
     if (!s->sub) {
-        s->sub = sub = av_mallocz(TX_MAX_SUB*sizeof(*sub));
+        s->sub = sub = av_mallocz(TX_SUB_CONTEXTS*sizeof(*sub));
         if (!sub) {
             ret = AVERROR(ENOMEM);
             goto end;
@@ -930,7 +948,9 @@ av_cold int av_tx_init(AVTXContext **ctx, av_tx_fn *tx, enum AVTXType type,
     *ctx = &tmp.sub[0];
     *tx  = tmp.fn[0];
 
-#if !CONFIG_SMALL
+#if !CONFIG_SMALL && !defined(FFMPEG_MCU_DRM_MONO)
+/* MCU: codec opens re-init every SBR/TCX transform; building these debug
+ * descriptions via av_bprintf per av_tx_init is pure overhead on the V5F. */
     av_log(NULL, AV_LOG_DEBUG, "Transform tree:\n");
     print_tx_structure(*ctx, 0);
 #endif

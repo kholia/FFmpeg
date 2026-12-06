@@ -25,6 +25,7 @@
 #include "aac.h"
 #include "libavutil/attributes.h"
 #include "libavutil/intfloat.h"
+#include "libavutil/mcu_profile.h"
 #include "sbrdsp.h"
 
 static float sbr_sum_square_c(float (*x)[2], int n)
@@ -43,7 +44,7 @@ static float sbr_sum_square_c(float (*x)[2], int n)
     return sum0 + sum1;
 }
 
-static void sbr_neg_odd_64_c(float *x)
+static FFMPEG_MCU_ITCM void sbr_neg_odd_64_c(float *x)
 {
     union av_intfloat32 *xi = (union av_intfloat32*) x;
     int i;
@@ -83,7 +84,7 @@ static void sbr_qmf_post_shuffle_c(float W[32][2], const float *z)
     }
 }
 
-static void sbr_qmf_deint_neg_c(float *v, const float *src)
+static FFMPEG_MCU_ITCM void sbr_qmf_deint_neg_c(float *v, const float *src)
 {
     const union av_intfloat32 *si = (const union av_intfloat32*)src;
     union av_intfloat32 *vi = (union av_intfloat32*)v;
@@ -137,6 +138,24 @@ static void sbr_autocorrelate_c(const float x[40][2], float phi[3][2][2])
     float imag_sum2 = x[0][0] * x[2][1] - x[0][1] * x[2][0];
     float real_sum1 = 0.0f, imag_sum1 = 0.0f, real_sum0 = 0.0f;
     int   i;
+#if defined(FFMPEG_MCU_DRM_MONO)
+    float cur_re = x[1][0], cur_im = x[1][1];
+    float next_re = x[2][0], next_im = x[2][1];
+
+    for (i = 1; i < 38; i++) {
+        const float next2_re = x[i + 2][0];
+        const float next2_im = x[i + 2][1];
+        real_sum0 += cur_re * cur_re + cur_im * cur_im;
+        real_sum1 += cur_re * next_re + cur_im * next_im;
+        imag_sum1 += cur_re * next_im - cur_im * next_re;
+        real_sum2 += cur_re * next2_re + cur_im * next2_im;
+        imag_sum2 += cur_re * next2_im - cur_im * next2_re;
+        cur_re = next_re;
+        cur_im = next_im;
+        next_re = next2_re;
+        next_im = next2_im;
+    }
+#else
     for (i = 1; i < 38; i++) {
         real_sum0 += x[i][0] * x[i    ][0] + x[i][1] * x[i    ][1];
         real_sum1 += x[i][0] * x[i + 1][0] + x[i][1] * x[i + 1][1];
@@ -144,6 +163,7 @@ static void sbr_autocorrelate_c(const float x[40][2], float phi[3][2][2])
         real_sum2 += x[i][0] * x[i + 2][0] + x[i][1] * x[i + 2][1];
         imag_sum2 += x[i][0] * x[i + 2][1] - x[i][1] * x[i + 2][0];
     }
+#endif
     phi[2 - 2][1][0] = real_sum2;
     phi[2 - 2][1][1] = imag_sum2;
     phi[2    ][1][0] = real_sum0 + x[ 0][0] * x[ 0][0] + x[ 0][1] * x[ 0][1];
@@ -155,7 +175,7 @@ static void sbr_autocorrelate_c(const float x[40][2], float phi[3][2][2])
 }
 #endif
 
-static void sbr_hf_gen_c(float (*X_high)[2], const float (*X_low)[2],
+static FFMPEG_MCU_ITCM void sbr_hf_gen_c(float (*X_high)[2], const float (*X_low)[2],
                          const float alpha0[2], const float alpha1[2],
                          float bw, int start, int end)
 {
@@ -167,6 +187,29 @@ static void sbr_hf_gen_c(float (*X_high)[2], const float (*X_low)[2],
     alpha[2] = alpha0[0] * bw;
     alpha[3] = alpha0[1] * bw;
 
+#if defined(FFMPEG_MCU_DRM_MONO)
+    /* Consecutive predictor windows overlap by two complex samples.  Keep
+     * that overlap in registers: each output then fetches only the new
+     * complex input instead of reloading six floats from SRAM. */
+    float low2_re = X_low[start - 2][0];
+    float low2_im = X_low[start - 2][1];
+    float low1_re = X_low[start - 1][0];
+    float low1_im = X_low[start - 1][1];
+
+    for (i = start; i < end; i++) {
+        const float low0_re = X_low[i][0];
+        const float low0_im = X_low[i][1];
+
+        X_high[i][0] = low2_re * alpha[0] - low2_im * alpha[1] +
+                       low1_re * alpha[2] - low1_im * alpha[3] + low0_re;
+        X_high[i][1] = low2_im * alpha[0] + low2_re * alpha[1] +
+                       low1_im * alpha[2] + low1_re * alpha[3] + low0_im;
+        low2_re = low1_re;
+        low2_im = low1_im;
+        low1_re = low0_re;
+        low1_im = low0_im;
+    }
+#else
     for (i = start; i < end; i++) {
         X_high[i][0] =
             X_low[i - 2][0] * alpha[0] -
@@ -181,9 +224,10 @@ static void sbr_hf_gen_c(float (*X_high)[2], const float (*X_low)[2],
             X_low[i - 1][0] * alpha[3] +
             X_low[i][1];
     }
+#endif
 }
 
-static void sbr_hf_g_filt_c(float (*Y)[2], const float (*X_high)[40][2],
+static FFMPEG_MCU_ITCM void sbr_hf_g_filt_c(float (*Y)[2], const float (*X_high)[78][2],
                             const float *g_filt, int m_max, intptr_t ixh)
 {
     int m;

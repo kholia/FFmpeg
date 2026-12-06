@@ -5087,7 +5087,9 @@ if ${ranlib} 2>&1 | grep -q "\-D "; then
 fi
 
 pkg_config_fail_message=""
-if ! $pkg_config --version >/dev/null 2>&1; then
+if test "$pkg_config" = false; then
+    : # pkg-config explicitly disabled
+elif ! $pkg_config --version >/dev/null 2>&1; then
     warn "$pkg_config not found, library detection may fail."
     pkg_config=false
 elif is_in -static $cc $LDFLAGS && ! is_in --static $pkg_config $pkg_config_flags; then
@@ -8212,11 +8214,15 @@ enabled_all avformat tls_protocol securetransport &&
     ! requested securetransport && warn \
     "Secure Transport is deprecated by Apple and does not support TLS 1.3.\nConsider configuring with --enable-gnutls or --enable-openssl instead."
 
-enabled threads || warn \
-    "Threading support was disabled or is not available on the target platform." \
-    "This means that not only is this build not multi-threaded, but also"    \
-    "that the libraries from this build MUST NOT be used in a multi-threaded"\
-    "environment."
+if ! enabled threads && test "$target_os" = none; then
+    echo "Threading disabled for the bare-metal target."
+else
+    enabled threads || warn \
+        "Threading support was disabled or is not available on the target platform." \
+        "This means that not only is this build not multi-threaded, but also"    \
+        "that the libraries from this build MUST NOT be used in a multi-threaded"\
+        "environment."
+fi
 
 case $target_os in
 *-dos|freedos|opendos)

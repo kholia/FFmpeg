@@ -175,7 +175,7 @@ int ff_mpeg4audio_get_config_gb(MPEG4AudioConfig *c, GetBitContext *gb,
                                 core_sbr_frame_len_idx == 2;
         sbr_ratio = core_sbr_frame_len_idx == 2 ? 2 :
                     core_sbr_frame_len_idx == 3 ? 3 :
-                    core_sbr_frame_len_idx == 4 ? 1 :
+                    core_sbr_frame_len_idx == 4 ? 4 :
                     0;
 
         if (sbr_ratio == 2) {

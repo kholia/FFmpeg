@@ -240,7 +240,7 @@ static void sbr_hf_gen_c(int (*X_high)[2], const int (*X_low)[2],
     }
 }
 
-static void sbr_hf_g_filt_c(int (*Y)[2], const int (*X_high)[40][2],
+static void sbr_hf_g_filt_c(int (*Y)[2], const int (*X_high)[78][2],
                           const SoftFloat *g_filt, int m_max, intptr_t ixh)
 {
     int m;

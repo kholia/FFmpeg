@@ -62,9 +62,13 @@ static void init_tables_float_fn(void)
 
     ff_kbd_window_init(aac_kbd_long_960, 4.0, 960);
     ff_kbd_window_init(aac_kbd_short_120, 6.0, 120);
+    ff_kbd_window_init(aac_kbd_long_768, 4.0, 768);
+    ff_kbd_window_init(aac_kbd_short_96, 6.0, 96);
 
     ff_sine_window_init(sine_960, 960);
     ff_sine_window_init(sine_120, 120);
+    ff_sine_window_init(sine_768, 768);
+    ff_sine_window_init(sine_96, 96);
     ff_init_ff_sine_windows(9);
 
     ff_aac_sbr_init();

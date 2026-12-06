@@ -26,6 +26,7 @@
 
 #include "attributes_internal.h"
 #include "mem.h"
+#include "mcu_profile.h"
 
 /* Hidden, so that assembly can address the tables PC-relatively even when
  * libavutil is linked statically into a shared library. */
@@ -56,6 +57,21 @@
 SR_POW2_TABLES
 #undef SR_TABLE
 
+#if defined(FFMPEG_MCU_SMALL_TX)
+#define SR_ACTIVE_TABLES \
+    SR_TABLE(8)         \
+    SR_TABLE(16)        \
+    SR_TABLE(32)        \
+    SR_TABLE(64)        \
+    SR_TABLE(128)       \
+    SR_TABLE(256)       \
+    SR_TABLE(512)       \
+    SR_TABLE(1024)      \
+    SR_TABLE(2048)
+#else
+#define SR_ACTIVE_TABLES SR_POW2_TABLES
+#endif
+
 /* Other factors' tables */
 TABLE_DEF(53, 12);
 TABLE_DEF( 7,  6);
@@ -77,18 +93,18 @@ static av_cold void TX_TAB(ff_tx_init_tab_ ##len)(void)            \
                                                                    \
     *tab = 0;                                                      \
 }
-SR_POW2_TABLES
+SR_ACTIVE_TABLES
 #undef SR_TABLE
 
 static void (*const sr_tabs_init_funcs[])(void) = {
 #define SR_TABLE(len) TX_TAB(ff_tx_init_tab_ ##len),
-    SR_POW2_TABLES
+    SR_ACTIVE_TABLES
 #undef SR_TABLE
 };
 
 static AVOnce sr_tabs_init_once[] = {
 #define SR_TABLE(len) AV_ONCE_INIT,
-    SR_POW2_TABLES
+    SR_ACTIVE_TABLES
 #undef SR_TABLE
 };
 
@@ -616,8 +632,8 @@ static const FFTXCodelet TX_NAME(ff_tx_fft##n##_ns_def) = { \
     .prio       = FF_TX_PRIO_BASE,                          \
 };
 
-#define DECL_SR_CODELET(n, n2, n4)                                    \
-static void TX_NAME(ff_tx_fft##n##_ns)(AVTXContext *s, void *_dst,    \
+#define DECL_SR_CODELET_ATTR(n, n2, n4, attr)                                    \
+static attr void TX_NAME(ff_tx_fft##n##_ns)(AVTXContext *s, void *_dst,    \
                                         void *_src, ptrdiff_t stride) \
 {                                                                     \
     TXComplex *src = _src;                                            \
@@ -661,7 +677,7 @@ static void TX_NAME(ff_tx_fft4_ns)(AVTXContext *s, void *_dst,
     BF(dst[2].im, dst[0].im, t2, t5);
 }
 
-static void TX_NAME(ff_tx_fft8_ns)(AVTXContext *s, void *_dst,
+static FFMPEG_MCU_ITCM void TX_NAME(ff_tx_fft8_ns)(AVTXContext *s, void *_dst,
                                    void *_src, ptrdiff_t stride)
 {
     TXComplex *src = _src;
@@ -680,7 +696,7 @@ static void TX_NAME(ff_tx_fft8_ns)(AVTXContext *s, void *_dst,
     TRANSFORM(dst[1], dst[3], dst[5], dst[7], cos, cos);
 }
 
-static void TX_NAME(ff_tx_fft16_ns)(AVTXContext *s, void *_dst,
+static FFMPEG_MCU_ITCM void TX_NAME(ff_tx_fft16_ns)(AVTXContext *s, void *_dst,
                                     void *_src, ptrdiff_t stride)
 {
     TXComplex *src = _src;
@@ -711,8 +727,9 @@ DECL_SR_CODELET_DEF(2)
 DECL_SR_CODELET_DEF(4)
 DECL_SR_CODELET_DEF(8)
 DECL_SR_CODELET_DEF(16)
-DECL_SR_CODELET(32,16,8)
-DECL_SR_CODELET(64,32,16)
+#define DECL_SR_CODELET(n, n2, n4) DECL_SR_CODELET_ATTR(n, n2, n4, )
+DECL_SR_CODELET_ATTR(32,16,8,FFMPEG_MCU_ITCM)
+DECL_SR_CODELET_ATTR(64,32,16,FFMPEG_MCU_ITCM)
 DECL_SR_CODELET(128,64,32)
 DECL_SR_CODELET(256,128,64)
 DECL_SR_CODELET(512,256,128)
@@ -1313,24 +1330,35 @@ static void TX_NAME(ff_tx_mdct_fwd)(AVTXContext *s, void *_dst, void *_src,
     }
 }
 
-static void TX_NAME(ff_tx_mdct_inv)(AVTXContext *s, void *_dst, void *_src,
+static av_always_inline void TX_NAME(mdct_inv_prerotate)(
+    TXComplex *z, const TXComplex *exp, const TXSample *src,
+    const int *sub_map, int len2, ptrdiff_t stride)
+{
+    const TXSample *end = src + (2 * len2 - 1) * stride;
+
+    for (int i = 0; i < len2; i++) {
+        const ptrdiff_t k = sub_map[i] * stride;
+        TXComplex tmp = { end[-k], src[k] };
+        CMUL3(z[i], tmp, exp[i]);
+    }
+}
+
+static FFMPEG_MCU_ITCM void TX_NAME(ff_tx_mdct_inv)(AVTXContext *s, void *_dst, void *_src,
                                     ptrdiff_t stride)
 {
     TXComplex *z = _dst, *exp = s->exp;
-    const TXSample *src = _src, *in1, *in2;
+    const TXSample *src = _src;
     const int len2 = s->len >> 1;
     const int len4 = s->len >> 2;
-    const int *sub_map = s->map;
 
-    stride /= sizeof(*src);
-    in1 = src;
-    in2 = src + ((len2*2) - 1) * stride;
-
-    for (int i = 0; i < len2; i++) {
-        int k = sub_map[i];
-        TXComplex tmp = { in2[-k*stride], in1[k*stride] };
-        CMUL3(z[i], tmp, exp[i]);
-    }
+#if defined(FFMPEG_MCU_DRM_MONO)
+    /* AAC inverse transforms use contiguous input. */
+    if (stride == sizeof(*src))
+        TX_NAME(mdct_inv_prerotate)(z, exp, src, s->map, len2, 1);
+    else
+#endif
+        TX_NAME(mdct_inv_prerotate)(z, exp, src, s->map, len2,
+                                   stride / sizeof(*src));
 
     s->fn[0](&s->sub[0], z, z, sizeof(TXComplex));
 
@@ -2150,12 +2178,17 @@ const FFTXCodelet * const TX_NAME(ff_tx_codelet_list)[] = {
     &TX_NAME(ff_tx_fft512_ns_def),
     &TX_NAME(ff_tx_fft1024_ns_def),
     &TX_NAME(ff_tx_fft2048_ns_def),
+#if !defined(FFMPEG_MCU_SMALL_TX)
+    /* AAC/xHE-AAC's largest configured transform is 1024 samples. Retaining
+     * generic 4K..128K split-radix codelets costs 248 KiB of zero-initialized
+     * permutation tables on a target with 1 MiB total SRAM. */
     &TX_NAME(ff_tx_fft4096_ns_def),
     &TX_NAME(ff_tx_fft8192_ns_def),
     &TX_NAME(ff_tx_fft16384_ns_def),
     &TX_NAME(ff_tx_fft32768_ns_def),
     &TX_NAME(ff_tx_fft65536_ns_def),
     &TX_NAME(ff_tx_fft131072_ns_def),
+#endif
 
     /* Prime factor codelets */
     &TX_NAME(ff_tx_fft3_ns_def),

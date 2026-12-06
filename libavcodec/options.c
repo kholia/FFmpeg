@@ -33,10 +33,33 @@
 #include "libavutil/internal.h"
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
+#include <limits.h>
 #include <string.h>
 
 FF_DISABLE_DEPRECATION_WARNINGS
+#if defined(FFMPEG_MCU_DRM_MONO)
+/* The CH32 image only instantiates the AAC audio decoder.  Keep its
+ * configurable decoder defaults, but do not pull the video/encoder option
+ * dictionary (and pixel-format descriptor table) into flash. */
+#define MCU_OPT(field, kind, value, flags) \
+    { #field, NULL, offsetof(AVCodecContext, field), kind, { .i64 = value }, \
+      INT_MIN, INT_MAX, flags }
+static const AVOption avcodec_options[] = {
+    MCU_OPT(flags, AV_OPT_TYPE_FLAGS, 0, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(flags2, AV_OPT_TYPE_FLAGS, 0, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(strict_std_compliance, AV_OPT_TYPE_INT, 0, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(err_recognition, AV_OPT_TYPE_FLAGS, 0, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(thread_count, AV_OPT_TYPE_INT, 1, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(thread_type, AV_OPT_TYPE_FLAGS, FF_THREAD_SLICE | FF_THREAD_FRAME, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(request_sample_fmt, AV_OPT_TYPE_SAMPLE_FMT, AV_SAMPLE_FMT_NONE, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(max_pixels, AV_OPT_TYPE_INT64, INT_MAX, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    MCU_OPT(max_samples, AV_OPT_TYPE_INT64, INT_MAX, AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_DECODING_PARAM),
+    { NULL },
+};
+#undef MCU_OPT
+#else
 #include "options_table.h"
+#endif
 FF_ENABLE_DEPRECATION_WARNINGS
 
 static const char* context_to_name(void* ptr) {

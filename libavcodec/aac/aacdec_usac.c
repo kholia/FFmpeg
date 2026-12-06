@@ -29,6 +29,7 @@
 #include "libavcodec/unary.h"
 
 #include "libavutil/mem.h"
+#include "libavutil/mcu_profile.h"
 #include "libavutil/refstruct.h"
 
 #include "aacdec_usac_mps212.h"
@@ -275,6 +276,7 @@ static void decode_usac_element_core(AACUsacElemConfig *e,
     e->sbr.ratio = sbr_ratio;
 }
 
+#if !defined(FFMPEG_STM32H743_DRM_MONO)
 static int decode_usac_element_pair(AACDecContext *ac,
                                     AACUsacElemConfig *e, GetBitContext *gb)
 {
@@ -325,6 +327,7 @@ static int decode_usac_element_pair(AACDecContext *ac,
 
     return 0;
 }
+#endif
 
 /* ISO/IEC 23003-4, Table 62: channelLayout() */
 static int decode_drc_channel_layout(GetBitContext *gb)
@@ -479,7 +482,10 @@ static int decode_usac_extension(AACDecContext *ac, AACUsacElemConfig *e,
     case ID_EXT_ELE_FILL:
         break; /* This is what the spec does */
     case ID_EXT_ELE_AUDIOPREROLL:
-        /* No configuration needed - fallthrough (len should be 0) */
+        /* There is no type-specific configuration, but preserve the element
+         * type so parse_ext_ele() can decode its embedded preroll AUs. */
+        skip_bits(gb, 8*ext_config_len);
+        break;
     default:
         skip_bits(gb, 8*ext_config_len);
         e->ext.type = ID_EXT_ELE_FILL;
@@ -511,10 +517,14 @@ int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc)
             id = elem_id[0]++;
             break;
         case ID_USAC_CPE:
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+            return AVERROR_INVALIDDATA;
+#else
             ch = 2;
             type = TYPE_CPE;
             id = elem_id[1]++;
             break;
+#endif
         case ID_USAC_LFE:
             ch = 1;
             type = TYPE_LFE;
@@ -536,10 +546,19 @@ int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc)
 
                 memset(ue, 0, sizeof(*ue));
 
-                if (!ch)
+                /* ISO/IEC 23003-3 initializes the LPD line spectral
+                 * frequencies to a stable, evenly spaced vector.  Leaving
+                 * this history zeroed makes the first independent LPD frame
+                 * synthesize through a degenerate all-poles filter whenever
+                 * core_mode_last signals an LPD predecessor. */
+                for (int k = 0; k < 16; k++)
+                    ue->ldp.lsf_prev[k] = 375.0f * (k + 1);
+                ue->ldp.last_lpd_mode = -1;
+
+                if (!j)
                     ue->noise.seed = 0x3039;
                 else
-                    che->ch[1].ue.noise.seed = 0x10932;
+                    ue->noise.seed = 0x10932;
             }
         }
     }
@@ -588,10 +607,8 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
     }
 
     usac->core_sbr_frame_len_idx = get_bits(gb, 3); /* coreSbrFrameLengthIndex */
-    if (usac->core_sbr_frame_len_idx == 2 || usac->core_sbr_frame_len_idx == 4) {
-        avpriv_report_missing_feature(avctx, "USAC SBR with a ratio other than 2:1");
-        return AVERROR_PATCHWELCOME;
-    }
+    /* The DRM branch implements both 8:3 and 4:1 eSBR. Preserve those
+     * renderers when rebasing the upstream 2:1-only decoder. */
     m4ac->frame_length_short = usac->core_sbr_frame_len_idx == 0 ||
                                usac->core_sbr_frame_len_idx == 2;
 
@@ -600,7 +617,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
 
     sbr_ratio = usac->core_sbr_frame_len_idx == 2 ? 2 :
                 usac->core_sbr_frame_len_idx == 3 ? 3 :
-                usac->core_sbr_frame_len_idx == 4 ? 1 :
+                usac->core_sbr_frame_len_idx == 4 ? 4 :
                 0;
 
     if (sbr_ratio == 2) {
@@ -609,7 +626,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
     } else if (sbr_ratio == 3) {
         ratio_mult = 2;
         ratio_dec = 1;
-    } else if (sbr_ratio == 1) {
+    } else if (sbr_ratio == 4) {
         ratio_mult = 4;
         ratio_dec = 1;
     } else {
@@ -662,6 +679,18 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
         map_pos_set = 1;
     }
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    /* ChannelElement physically contains one channel in this SRAM profile.
+     * Reject an incompatible configuration before allocating or initializing
+     * any element so corrupt/mismatched service metadata cannot turn into an
+     * out-of-bounds ch[1] access later in the decoder. */
+    if (nb_channels != 1) {
+        av_log(ac->avctx, AV_LOG_ERROR,
+               "MCU mono profile rejects %d output channels\n", nb_channels);
+        return AVERROR_INVALIDDATA;
+    }
+#endif
+
     /* UsacDecoderConfig */
     elem_id[0] = elem_id[1] = elem_id[2] = 0;
     nb_elems = get_escaped_value(gb, 4, 8, 16) + 1;
@@ -710,6 +739,12 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
 
             break;
         case ID_USAC_CPE: /* UsacChannelPairElementConf */
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+            av_log(ac->avctx, AV_LOG_ERROR,
+                   "MCU mono profile rejects a channel-pair element\n");
+            usac->nb_elems = 0;
+            return AVERROR_INVALIDDATA;
+#else
             /* UsacCoreConfig */
             decode_usac_element_core(e, gb, sbr_ratio);
             ret = decode_usac_element_pair(ac, e, gb);
@@ -721,6 +756,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
                 layout_map[map_count][2] = AAC_CHANNEL_FRONT;
 
             break;
+#endif
         case ID_USAC_LFE: /* LFE */
             /* LFE has no need for any configuration */
             e->tw_mdct = 0;
@@ -815,7 +851,12 @@ static int decode_usac_scale_factors(AACDecContext *ac,
         for (int sfb = 0; sfb < ics->max_sfb; sfb++) {
             if (g || sfb)
                 offset_sf += get_vlc2(gb, ff_vlc_scalefactors, 7, 3) - SCALE_DIFF_ZERO;
-            if (offset_sf > 255U) {
+            /* USAC permits the differential chain to cross zero. Guard the
+             * actual dequantization-table domain instead of applying the
+             * legacy AAC 0..255 scalefactor-index restriction. */
+            if (offset_sf < -POW_SF2_ZERO + 100 ||
+                offset_sf >= (int)FF_ARRAY_ELEMS(ff_aac_pow2sf_tab) -
+                             POW_SF2_ZERO + 100) {
                 av_log(ac->avctx, AV_LOG_ERROR,
                        "Scalefactor (%d) out of range.\n", offset_sf);
                 return AVERROR_INVALIDDATA;
@@ -836,9 +877,10 @@ static int decode_usac_scale_factors(AACDecContext *ac,
  *
  * @return  Returns error status. 0 - OK, !0 - error
  */
-static int decode_spectrum_ac(AACDecContext *s, float coef[1024],
-                              GetBitContext *gb, AACArithState *state,
-                              int reset, uint16_t len, uint16_t N)
+int ff_aac_usac_decode_spectrum(AACDecContext *s, float coef[1024],
+                                GetBitContext *gb, AACArithState *state,
+                                int reset, uint16_t len, uint16_t N,
+                                int dequantize)
 {
     AACArith ac;
     int i, a, b;
@@ -899,9 +941,11 @@ static int decode_spectrum_ac(AACDecContext *s, float coef[1024],
             b = (b << 1) | ((r >> 1) & 1);
         }
 
-        /* Dequantize coeffs here */
-        coef[2*i + 0] = a * cbrt(a);
-        coef[2*i + 1] = b * cbrt(b);
+        /* Spectral coefficients are float and V5F has a single-precision
+         * FPU.  cbrt(int) selects the double API, forcing soft-float
+         * conversions and multiplication for every decoded coefficient. */
+        coef[2*i + 0] = dequantize ? a * cbrtf((float)a) : a;
+        coef[2*i + 1] = dequantize ? b * cbrtf((float)b) : b;
         ff_aac_ac_update_context(state, i, a, b);
     }
 
@@ -1027,7 +1071,12 @@ static int setup_sce(AACDecContext *ac, SingleChannelElement *sce,
 {
     AACUsacElemData *ue = &sce->ue;
     IndividualChannelStream *ics = &sce->ics;
-    const int sampling_index = ac->oc[1].m4ac.sampling_index;
+    int sampling_index = ac->oc[1].m4ac.sampling_index;
+
+    /* The 768-sample USAC transform uses the scale-factor-band tables for
+     * the equivalent 1024-sample rate (4/3 of the temporal core rate). */
+    if (usac->core_frame_len == 768)
+        sampling_index = ff_aac_sample_rate_idx(ac->oc[1].m4ac.sample_rate * 4 / 3);
 
     /* Setup window parameters */
     ics->prev_num_window_groups = FFMAX(ics->num_window_groups, 1);
@@ -1598,33 +1647,69 @@ static const uint8_t mps_fr_stride_smg[4] = {
     1, 2, 5, 28,
 };
 
-static void decode_tsd(GetBitContext *gb, int *data,
-                       int nb_tr_slots, int nb_slots)
+static uint64_t gcd_u64(uint64_t a, uint64_t b)
 {
-    int nb_bits = av_log2(nb_slots / (nb_tr_slots + 1));
-    int s = get_bits(gb, nb_bits);
-    for (int k = 0; k < nb_slots; k++)
-        data[k]=0;
+    while (b) {
+        const uint64_t tmp = a % b;
+        a = b;
+        b = tmp;
+    }
+    return a;
+}
 
-    int p = nb_tr_slots + 1;
-    for (int k = nb_slots - 1; k >= 0; k--) {
-        if (p > k) {
-            for (; k >= 0; k--)
-                data[k] = 1;
-            break;
-        }
-        int64_t c = k - p + 1;
-        for (int h = 2; h <= p && c <= s; h++) {
-            c += c*(k-p)/h;
-        }
-        if (s >= c) {
-            s -= c;
+static uint64_t binomial_coeff(int n, int k)
+{
+    uint64_t value = 1;
+
+    if (k < 0 || k > n)
+        return 0;
+    if (k > n - k)
+        k = n - k;
+    for (int i = 1; i <= k; i++) {
+        uint64_t numerator = n - k + i;
+        uint64_t denominator = i;
+        uint64_t divisor = gcd_u64(value, denominator);
+
+        value /= divisor;
+        denominator /= divisor;
+        divisor = gcd_u64(numerator, denominator);
+        numerator /= divisor;
+        denominator /= divisor;
+        av_assert0(denominator == 1);
+        if (value > UINT64_MAX / numerator)
+            return UINT64_MAX;
+        value *= numerator;
+    }
+    return value;
+}
+
+static int decode_tsd(GetBitContext *gb, int *data,
+                      int nb_tr_slots, int nb_slots)
+{
+    const uint64_t combinations = binomial_coeff(nb_slots, nb_tr_slots);
+    int nb_bits = 0;
+    for (uint64_t value = combinations - 1; value; value >>= 1)
+        nb_bits++;
+    uint64_t rank;
+    int remaining = nb_tr_slots;
+
+    if (nb_bits > get_bits_left(gb))
+        return AVERROR_INVALIDDATA;
+    rank = get_bits64(gb, nb_bits);
+    if (rank >= combinations)
+        return AVERROR_INVALIDDATA;
+
+    memset(data, 0, nb_slots * sizeof(*data));
+    for (int k = nb_slots - 1; k >= 0 && remaining; k--) {
+        const uint64_t c = binomial_coeff(k, remaining);
+        if (rank >= c) {
+            rank -= c;
             data[k] = 1;
-            p--;
-            if (!p)
-                break;
+            remaining--;
         }
     }
+
+    return remaining ? AVERROR_INVALIDDATA : 0;
 }
 
 static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
@@ -1635,8 +1720,13 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
     int nb_bands = mps_fr_nb_bands[ec->mps.freq_res];
 
     /* Framing info */
+    mps->enabled = 1;
+    mps->nb_bands = nb_bands;
+    mps->phase_bands = ec->mps.phase_coding ? ec->mps.otts_bands_phase : 0;
+    mps->fixed_gain = ec->mps.fixed_gain;
+
     mps->framing_type = 0;
-    mps->nb_param_sets = 2;
+    mps->nb_param_sets = 1;
     if (ec->mps.high_rate_mode) {
         mps->framing_type = get_bits1(gb);
         mps->nb_param_sets = get_bits(gb, 3) + 1;
@@ -1644,9 +1734,21 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
     int param_slot_bits = usac->core_sbr_frame_len_idx == 4 ? 6 : 5;
     int nb_time_slots = usac->core_sbr_frame_len_idx == 4 ? 64 : 32;
 
-    if (mps->framing_type)
-        for (int i = 0; i < mps->nb_param_sets; i++)
+    if (mps->framing_type) {
+        int prev_slot = -1;
+        for (int i = 0; i < mps->nb_param_sets; i++) {
             mps->param_sets[i] = get_bits(gb, param_slot_bits);
+            if (mps->param_sets[i] <= prev_slot ||
+                mps->param_sets[i] >= nb_time_slots)
+                return AVERROR_INVALIDDATA;
+            prev_slot = mps->param_sets[i];
+        }
+    } else {
+        for (int i = 0; i < mps->nb_param_sets; i++)
+            mps->param_sets[i] =
+                (nb_time_slots * (i + 1) + mps->nb_param_sets - 1) /
+                mps->nb_param_sets - 1;
+    }
 
     int indep = frame_indep_flag;
     if (!frame_indep_flag)
@@ -1663,9 +1765,12 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
         av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT CLD data!\n");
         return err;
     }
-    ff_aac_map_index_data(&mps->ott[MPS_CLD], MPS_CLD, mps->ott_idx[MPS_CLD],
-                          0, 0, nb_bands, mps->nb_param_sets,
-                          mps->param_sets, extend_frame);
+    err = ff_aac_map_index_data(&mps->ott[MPS_CLD], MPS_CLD,
+                                mps->ott_idx[MPS_CLD], 0, 0, nb_bands,
+                                mps->nb_param_sets, mps->param_sets,
+                                extend_frame);
+    if (err < 0)
+        return err;
 
     /* ICC */
     err = ff_aac_ec_data_dec(gb, &mps->ott[MPS_ICC], MPS_ICC, 0, 0, nb_bands,
@@ -1674,9 +1779,12 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
         av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT ICC data!\n");
         return err;
     }
-    ff_aac_map_index_data(&mps->ott[MPS_ICC], MPS_ICC, mps->ott_idx[MPS_ICC],
-                          0, 0, nb_bands, mps->nb_param_sets,
-                          mps->param_sets, extend_frame);
+    err = ff_aac_map_index_data(&mps->ott[MPS_ICC], MPS_ICC,
+                                mps->ott_idx[MPS_ICC], 0, 0, nb_bands,
+                                mps->nb_param_sets, mps->param_sets,
+                                extend_frame);
+    if (err < 0)
+        return err;
 
     /* IPD */
     if (ec->mps.phase_coding) {
@@ -1685,13 +1793,21 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
             err = ff_aac_ec_data_dec(gb, &mps->ott[MPS_IPD], MPS_IPD, 0, 0,
                                      ec->mps.otts_bands_phase,
                                      indep, indep, mps->nb_param_sets);
-            ff_aac_map_index_data(&mps->ott[MPS_IPD], MPS_IPD, mps->ott_idx[MPS_IPD],
-                                  0, 0, nb_bands, mps->nb_param_sets,
-                                  mps->param_sets, extend_frame);
             if (err < 0) {
                 av_log(ac->avctx, AV_LOG_ERROR, "Error parsing OTT IPD data!\n");
                 return err;
             }
+            err = ff_aac_map_index_data(&mps->ott[MPS_IPD], MPS_IPD,
+                                        mps->ott_idx[MPS_IPD], 0, 0,
+                                        ec->mps.otts_bands_phase,
+                                        mps->nb_param_sets, mps->param_sets,
+                                        extend_frame);
+            if (err < 0)
+                return err;
+        } else {
+            mps->opd_smoothing_mode = 0;
+            memset(mps->ott_idx[MPS_IPD], 0,
+                   sizeof(mps->ott_idx[MPS_IPD]));
         }
     }
 
@@ -1704,8 +1820,8 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
                 mps->smooth_time[i] = get_bits(gb, 2);
             if (mps->smooth_mode[i] >= 3) {
                 mps->freq_res_stride_smg[i] = get_bits(gb, 2);
-                int nb_data_bands = (nb_bands - 1);
-                nb_data_bands /= (mps_fr_stride_smg[mps->freq_res_stride_smg[i]] + 1);
+                int nb_data_bands = (nb_bands - 1) /
+                                    mps_fr_stride_smg[mps->freq_res_stride_smg[i]] + 1;
                 for (int j = 0; j < nb_data_bands; j++)
                     mps->smg_data[i][j] = get_bits1(gb);
             }
@@ -1734,17 +1850,75 @@ static int parse_mps212(AACDecContext *ac, AACUSACConfig *usac,
 
     /* TSD data */
     if (mps->tsd_enable) {
-        mps->tsd_num_tr_slots = get_bits(gb, param_slot_bits - 1);
+        mps->tsd_num_tr_slots = get_bits(gb, param_slot_bits - 1) + 1;
         int tsd_pos[64];
-        decode_tsd(gb, tsd_pos, mps->tsd_num_tr_slots, nb_time_slots);
+        err = decode_tsd(gb, tsd_pos, mps->tsd_num_tr_slots, nb_time_slots);
+        if (err < 0)
+            return err;
         for (int i = 0; i < nb_time_slots; i++) {
+            mps->tsd_sep_data[i] = tsd_pos[i];
             mps->tsd_phase_data[i] = 0;
             if (tsd_pos[i])
                 mps->tsd_phase_data[i] = get_bits(gb, 3);
         }
+    } else {
+        memset(mps->tsd_sep_data, 0, sizeof(mps->tsd_sep_data));
     }
 
     return 0;
+}
+
+static float resample_8_3_sample(const float history[3], const float *input,
+                                 int input_length, int index)
+{
+    if (index < 0)
+        return history[index + 3];
+    return input[FFMIN(index, input_length - 1)];
+}
+
+/*
+ * The legacy SBR filterbank is intrinsically a 2:1 converter.  USAC's
+ * 768/2048 mode needs an 8:3 converter, and feeding its 768 core samples to
+ * the 1024-sample analysis path reads unrelated tail data and produces
+ * unusable PCM.  Until the native eSBR QMF converter lands, preserve the
+ * correctly decoded core band with a causal four-point interpolator.  A
+ * two-core-sample delay makes every interpolation point available within the
+ * current access unit, while the three-sample history keeps frame boundaries
+ * continuous.  This intentionally omits spectral extension, but is bounded,
+ * deterministic, and yields intelligible full-rate audio.
+ */
+static void resample_usac_core_8_3(SingleChannelElement *sce, float *right,
+                                   int duplicate_right, int input_length)
+{
+    float *output = sce->output;
+    float *input = sce->ltp_state;
+    float *history = sce->ue.resample_8_3_history;
+    const int output_length = input_length * 8 / 3;
+
+    memcpy(input, output, input_length * sizeof(*input));
+    for (int n = 0; n < output_length; n++) {
+        const int numerator = 3 * n - 16;
+        const int index = numerator >= 0 ? numerator / 8
+                                         : -((-numerator + 7) / 8);
+        const float fraction = (numerator - 8 * index) * (1.0f / 8.0f);
+        const float x0 = resample_8_3_sample(history, input, input_length,
+                                             index - 1);
+        const float x1 = resample_8_3_sample(history, input, input_length,
+                                             index);
+        const float x2 = resample_8_3_sample(history, input, input_length,
+                                             index + 1);
+        const float x3 = resample_8_3_sample(history, input, input_length,
+                                             index + 2);
+        const float a = -0.5f*x0 + 1.5f*x1 - 1.5f*x2 + 0.5f*x3;
+        const float b = x0 - 2.5f*x1 + 2.0f*x2 - 0.5f*x3;
+        const float c = -0.5f*x0 + 0.5f*x2;
+        const float sample = ((a*fraction + b)*fraction + c)*fraction + x1;
+
+        output[n] = sample;
+        if (duplicate_right)
+            right[n] = sample;
+    }
+    memcpy(history, input + input_length - 3, 3 * sizeof(*history));
 }
 
 static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
@@ -1761,6 +1935,11 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 
     us->common_window = 0;
 
+    /* Mps212 stereoConfigIndex 1 carries one core channel. Determine the
+     * coded channel count before reading the per-core core_mode flags. */
+    if (nb_channels > 1 && ec->stereo_config_index == 1)
+        core_nb_channels = 1;
+
     for (int ch = 0; ch < core_nb_channels; ch++) {
         SingleChannelElement *sce = &che->ch[ch];
         AACUsacElemData *ue = &sce->ue;
@@ -1770,10 +1949,6 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 
         ue->core_mode = get_bits1(gb);
     }
-
-    if (nb_channels > 1 && ec->stereo_config_index == 1)
-        core_nb_channels = 1;
-
     if (core_nb_channels == 2) {
         ret = decode_usac_stereo_info(ac, usac, ec, che, gb, indep_flag);
         if (ret)
@@ -1786,11 +1961,11 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
         AACUsacElemData *ue = &sce->ue;
 
         if (ue->core_mode) { /* lpd_channel_stream */
-            ret = ff_aac_ldp_parse_channel_stream(ac, usac, ue, gb);
+            ret = ff_aac_ldp_parse_channel_stream(ac, usac, sce, gb,
+                                                  indep_flag);
             if (ret < 0)
                 return ret;
-            avpriv_report_missing_feature(ac->avctx, "AAC USAC LPD");
-            return AVERROR_PATCHWELCOME;
+            continue;
         }
 
         if ((core_nb_channels == 1) ||
@@ -1860,8 +2035,10 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
             else
                 N = usac->core_frame_len;
 
-            ret = decode_spectrum_ac(ac, sce->coeffs + win*128, gb, &ue->ac,
-                                     arith_reset_flag && (win == 0), lg, N);
+            ret = ff_aac_usac_decode_spectrum(ac, sce->coeffs + win*128, gb,
+                                              &ue->ac,
+                                              arith_reset_flag && (win == 0),
+                                              lg, N, 1);
             if (ret < 0)
                 return ret;
         }
@@ -1894,18 +2071,46 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
             return ret;
     }
 
+    /* Do not advance LPD synthesis/overlap history until every later syntax
+     * element in this AU has parsed successfully.  This matches FDK's
+     * CAacDecoder_DecodeFrame ordering: bitstream parsing first, channel
+     * rendering only after frameOK remains true. */
+    for (int ch = 0; ch < core_nb_channels; ch++)
+        if (che->ch[ch].ue.core_mode)
+            ff_aac_ldp_synthesize_channel_stream(ac, usac, &che->ch[ch]);
+
     spectrum_decode(ac, usac, che, core_nb_channels);
 
     if (ac->oc[1].m4ac.sbr > 0) {
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+        float *right_output = NULL;
+#else
+        float *right_output = che->ch[1].output;
+#endif
         ac->proc.sbr_apply(ac, che, sbr_ch == 2 ? TYPE_CPE : TYPE_SCE, 0,
                            che->ch[0].output,
-                           che->ch[1].output);
+                           right_output);
+    } else if (ec->sbr.ratio == 2) {
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+        resample_usac_core_8_3(&che->ch[0], NULL, 0,
+                               usac->core_frame_len);
+#else
+        const int duplicate_right = nb_channels == 2 && core_nb_channels == 1;
+        resample_usac_core_8_3(&che->ch[0], che->ch[1].output,
+                               duplicate_right, usac->core_frame_len);
+        if (core_nb_channels == 2)
+            resample_usac_core_8_3(&che->ch[1], NULL, 0,
+                                   usac->core_frame_len);
+#endif
     }
 
-    /* The MPS212 upmix is not implemented, output the downmix on both channels */
-    if (sbr_ch < nb_channels)
+#if !defined(FFMPEG_STM32H743_DRM_MONO)
+    /* The DRM 24-band MPS212 renderer has already synthesized both outputs.
+     * Keep the upstream downmix fallback only for other geometries. */
+    if (sbr_ch < nb_channels && !(ec->sbr.ratio == 2 && us->mps.enabled))
         memcpy(che->ch[1].output, che->ch[0].output,
                ac->frame->nb_samples * sizeof(*che->ch[0].output));
+#endif
 
     return 0;
 }
@@ -1913,33 +2118,44 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
 {
     int ret = 0;
-    GetBitContext gbc;
+    GetBitContext gbc, config_bits;
     OutputConfiguration *oc = &ac->oc[1];
     MPEG4AudioConfig *m4ac = &oc->m4ac;
     MPEG4AudioConfig m4ac_bak = oc->m4ac;
-    uint8_t temp_data[512];
+    uint8_t config_data[USAC_MAX_AUDIO_PREROLL_CONFIG];
+    uint8_t temp_data[512] = { 0 };
     uint8_t *tmp_buf = temp_data;
     size_t tmp_buf_size = sizeof(temp_data);
 
     av_unused int crossfade;
-    int num_preroll_frames;
+    int config_changed, num_preroll_frames;
 
     int config_len = get_escaped_value(gb, 4, 4, 8);
+    if (config_len > FF_ARRAY_ELEMS(config_data) ||
+        config_len > get_bits_left(gb) / 8)
+        return AVERROR_INVALIDDATA;
 
+    config_bits = *gb;
+    for (int i = 0; i < config_len; i++)
+        config_data[i] = get_bits(&config_bits, 8);
+
+    config_changed = !ac->audio_preroll_config_valid ||
+                     config_len != ac->audio_preroll_config_len ||
+                     memcmp(config_data, ac->audio_preroll_config, config_len);
     /* Implementations are free to pad the config to any length, so use a
      * different reader for this. */
-    gbc = *gb;
-    ret = ff_aac_usac_config_decode(ac, ac->avctx, &gbc, oc, m4ac->chan_config);
-    if (ret < 0) {
-        *m4ac = m4ac_bak;
-        return ret;
+    if (config_changed) {
+        gbc = *gb;
+        ret = ff_aac_usac_config_decode(ac, ac->avctx, &gbc, oc,
+                                        m4ac->chan_config);
+        if (ret < 0) {
+            *m4ac = m4ac_bak;
+            return ret;
+        }
+        memcpy(ac->audio_preroll_config, config_data, config_len);
+        ac->audio_preroll_config_len = config_len;
+        ac->audio_preroll_config_valid = 1;
     }
-
-    /* 7.18.3.3 Bitrate adaption
-     * If configuration didn't change after applying preroll, continue
-     * without decoding it. */
-    if (!memcmp(m4ac, &m4ac_bak, sizeof(m4ac_bak)))
-        return 0;
 
     skip_bits_long(gb, config_len*8);
 
@@ -1950,22 +2166,39 @@ static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
     for (int i = 0; i < num_preroll_frames; i++) {
         int got_frame_ptr = 0;
         int au_len = get_escaped_value(gb, 16, 16, 0);
+        size_t required;
 
-        if (au_len*8 > tmp_buf_size) {
+        if (au_len < 0 || au_len > get_bits_left(gb) / 8) {
+            ret = AVERROR_INVALIDDATA;
+            break;
+        }
+
+        /* 7.18.3.3 Bitrate adaptation: a repeated configuration carries no
+         * decoder-state transition, but its embedded AUs still occupy the
+         * payload and must be consumed. */
+        if (!config_changed) {
+            skip_bits_long(gb, au_len * 8);
+            continue;
+        }
+
+        required = au_len + AV_INPUT_BUFFER_PADDING_SIZE;
+        if (required > tmp_buf_size) {
             uint8_t *tmp2;
             tmp_buf = tmp_buf == temp_data ? NULL : tmp_buf;
-            tmp2 = av_realloc_array(tmp_buf, au_len, 8);
+            tmp2 = av_realloc(tmp_buf, required);
             if (!tmp2) {
                 if (tmp_buf != temp_data)
                     av_free(tmp_buf);
                 return AVERROR(ENOMEM);
             }
             tmp_buf = tmp2;
+            tmp_buf_size = required;
         }
 
         /* Byte alignment is not guaranteed. */
         for (int j = 0; j < au_len; j++)
             tmp_buf[j] = get_bits(gb, 8);
+        memset(tmp_buf + au_len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
         ret = init_get_bits8(&gbc, tmp_buf, au_len);
         if (ret < 0)
@@ -1979,7 +2212,7 @@ static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
     if (tmp_buf != temp_data)
         av_free(tmp_buf);
 
-    return 0;
+    return ret;
 }
 
 static int parse_ext_ele(AACDecContext *ac, AACUsacElemConfig *e,
@@ -2074,6 +2307,9 @@ static int parse_ext_ele(AACDecContext *ac, AACUsacElemConfig *e,
     return 0;
 }
 
+#ifdef FFMPEG_MCU_ITCM_USAC
+FFMPEG_MCU_ITCM
+#endif
 int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
                              GetBitContext *gb, int *got_frame_ptr)
 {
@@ -2087,7 +2323,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     AACUSACConfig *usac = &ac->oc[1].usac;
     int sbr_ratio = usac->core_sbr_frame_len_idx == 2 ? 2 :
                     usac->core_sbr_frame_len_idx == 3 ? 3 :
-                    usac->core_sbr_frame_len_idx == 4 ? 1 :
+                    usac->core_sbr_frame_len_idx == 4 ? 4 :
                     0;
 
     if (sbr_ratio == 2) {
@@ -2096,7 +2332,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     } else if (sbr_ratio == 3) {
         ratio_mult = 2;
         ratio_dec = 1;
-    } else if (sbr_ratio == 1) {
+    } else if (sbr_ratio == 4) {
         ratio_mult = 4;
         ratio_dec = 1;
     } else {
@@ -2110,6 +2346,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
         return ret;
 
     ac->avctx->profile = AV_PROFILE_AAC_USAC;
+    ac->sbr_concealed = 0;
 
     indep_flag = get_bits1(gb);
 
@@ -2153,6 +2390,9 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
             che->present = 1;
             break;
         case ID_USAC_CPE:
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+            return AVERROR_INVALIDDATA;
+#else
             ret = decode_usac_core_coder(ac, &ac->oc[1].usac, e, che, gb,
                                          indep_flag, 2);
             if (ret < 0)
@@ -2161,6 +2401,7 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
             audio_found = 1;
             che->present = 1;
             break;
+#endif
         case ID_USAC_EXT:
             ret = parse_ext_ele(ac, e, gb);
             if (ret < 0)
@@ -2189,7 +2430,9 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
     if (samples) {
         frame->nb_samples = samples;
         frame->sample_rate = avctx->sample_rate;
-        frame->flags = indep_flag ? AV_FRAME_FLAG_KEY : 0x0;
+        frame->flags = indep_flag ? AV_FRAME_FLAG_KEY : 0;
+        if (ac->sbr_concealed)
+            frame->decode_error_flags |= FF_DECODE_ERROR_CONCEALMENT_ACTIVE;
         *got_frame_ptr = 1;
     } else {
         av_frame_unref(ac->frame);

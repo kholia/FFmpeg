@@ -397,7 +397,36 @@ int av_channel_layout_from_string(AVChannelLayout *channel_layout,
         return AVERROR(ENOMEM);
 
     /* channel names */
+#if defined(FFMPEG_MCU_DRM_MONO) && FFMPEG_MCU_DRM_MONO
+    /* The embedded audio decoder only needs this integer/string form. Keep
+     * the full channel-layout grammar, but do not drag av_sscanf's unused
+     * double/long-double scanner and soft-fp runtime into the MCU image. */
+    matches = 0;
+    {
+        char *after_count;
+        long parsed_count = strtol(str, &after_count, 10);
+        if (after_count != str && parsed_count >= INT_MIN &&
+            parsed_count <= INT_MAX) {
+            const char *list;
+            const char *list_end;
+            nb_channels = parsed_count;
+            matches = 1;
+            if (!strncmp(after_count, " channels (", sizeof(" channels (") - 1)) {
+                list = after_count + sizeof(" channels (") - 1;
+                list_end = strchr(list, ')');
+                if (!list_end)
+                    list_end = list + strlen(list);
+                if (list_end != list) {
+                    memcpy(chlist, list, list_end - list);
+                    chlist[list_end - list] = '\0';
+                    matches = 2;
+                }
+            }
+        }
+    }
+#else
     matches = av_sscanf(str, "%d channels (%[^)]", &nb_channels, chlist);
+#endif
     ret = parse_channel_list(channel_layout, chlist);
     av_freep(&chlist);
     if (ret < 0 && ret != AVERROR(EINVAL))

@@ -151,7 +151,9 @@ static av_cold int che_configure(AACDecContext *ac,
             if (ret < 0)
                 return ret;
             ac->che[type][id]->ch[0].output = ac->che[type][id]->ch[0].ret_buf;
+#if !defined(FFMPEG_STM32H743_DRM_MONO)
             ac->che[type][id]->ch[1].output = ac->che[type][id]->ch[1].ret_buf;
+#endif
         }
         if (type != TYPE_CCE) {
             if (*channels >= MAX_CHANNELS - (type == TYPE_CPE || (type == TYPE_SCE && ac->oc[1].m4ac.ps == 1))) {
@@ -191,7 +193,9 @@ static int frame_configure_elements(AVCodecContext *avctx)
             ChannelElement *che = ac->che[type][id];
             if (che) {
                 che->ch[0].output = che->ch[0].ret_buf;
+#if !defined(FFMPEG_STM32H743_DRM_MONO)
                 che->ch[1].output = che->ch[1].ret_buf;
+#endif
             }
         }
     }
@@ -201,7 +205,9 @@ static int frame_configure_elements(AVCodecContext *avctx)
     if (!avctx->ch_layout.nb_channels)
         return 1;
 
-    ac->frame->nb_samples = 2048;
+    ac->frame->nb_samples = avctx->codec_id == AV_CODEC_ID_AAC &&
+                            ac->oc[1].m4ac.object_type == AOT_USAC &&
+                            ac->oc[1].usac.core_sbr_frame_len_idx == 4 ? 4096 : 2048;
     if ((ret = ff_get_buffer(avctx, ac->frame, 0)) < 0)
         return ret;
 
@@ -213,6 +219,17 @@ static int frame_configure_elements(AVCodecContext *avctx)
 
     return 0;
 }
+
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+/* The mono MCU build already carries a 4096-float synthesis return buffer in
+ * its sole ChannelElement.  Let the platform allocator lend that storage to
+ * FFmpeg's AVFrame instead of allocating a second 16 KiB output plane. */
+void *ffmpeg_stm32_mono_frame_buffer(void *channel_element)
+{
+    ChannelElement *che = channel_element;
+    return che ? che->ch[0].ret_buf : NULL;
+}
+#endif
 
 struct elem_to_channel {
     uint64_t av_position;
@@ -558,12 +575,17 @@ static av_cold void flush(AVCodecContext *avctx)
 {
     AACDecContext *ac= avctx->priv_data;
     int type, i, j;
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    const int channels_per_element = 1;
+#else
+    const int channels_per_element = 2;
+#endif
 
     for (type = 3; type >= 0; type--) {
         for (i = 0; i < MAX_ELEM_ID; i++) {
             ChannelElement *che = ac->che[type][i];
             if (che) {
-                for (j = 0; j <= 1; j++) {
+                for (j = 0; j < channels_per_element; j++) {
                     memset(che->ch[j].saved, 0, sizeof(che->ch[j].saved));
                 }
                 ac->proc.sbr_ctx_reset(ac, che);
@@ -1135,7 +1157,7 @@ static int decode_audio_specific_config_gb(AACDecContext *ac,
         return AVERROR_INVALIDDATA;
     }
 
-    if (m4ac->sampling_index > 12) {
+    if (m4ac->sampling_index > 12 && m4ac->object_type != AOT_USAC) {
         av_log(avctx, AV_LOG_ERROR,
                "invalid sampling rate index %d\n",
                m4ac->sampling_index);
@@ -1165,6 +1187,10 @@ static int decode_audio_specific_config_gb(AACDecContext *ac,
             return ret;
         break;
     case AOT_ER_AAC_ELD:
+#if defined(FFMPEG_MCU_DRM_MONO)
+        /* The fixed DRM xHE image has no AAC-ELD IMDCT/window tables. */
+        return AVERROR(ENOSYS);
+#endif
         if ((ret = decode_eld_specific_config(ac, avctx, gb,
                                               &oc->m4ac, m4ac->chan_config)) < 0)
             return ret;
@@ -1252,6 +1278,14 @@ static av_cold int decode_close(AVCodecContext *avctx)
     av_tx_uninit(&ac->mdct960);
     av_tx_uninit(&ac->mdct1024);
     av_tx_uninit(&ac->mdct_ltp);
+    av_tx_uninit(&ac->tcx_fft48);
+    av_tx_uninit(&ac->tcx_fft64);
+    av_tx_uninit(&ac->tcx_fft96);
+    av_tx_uninit(&ac->tcx_fft128);
+    av_tx_uninit(&ac->tcx_fft192);
+    av_tx_uninit(&ac->tcx_fft256);
+    av_tx_uninit(&ac->tcx_fft384);
+    av_tx_uninit(&ac->tcx_fft512);
 
     // Compiler will optimize this branch away.
     if (ac->is_fixed)
@@ -1277,6 +1311,24 @@ static av_cold int init_dsp(AVCodecContext *avctx)
     if (ret < 0)                                                             \
         return ret
 
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+    /* The general AAC decoder eagerly builds every transform family it might
+     * ever encounter.  That costs tens of KiB of persistent heap even though
+     * a USAC configuration fixes the core frame length for the stream.  The
+     * MCU profile accepts only USAC/DRM, so retain exactly the 768 or 1024
+     * family selected by AudioSpecificConfig. */
+    if (ac->oc[1].m4ac.object_type == AOT_USAC) {
+        if (ac->oc[1].usac.core_frame_len == 768) {
+            MDCT_INIT(ac->mdct96,  ac->mdct96_fn,   96, 1.0/96);
+            MDCT_INIT(ac->mdct768, ac->mdct768_fn, 768, 1.0/768);
+        } else {
+            MDCT_INIT(ac->mdct128,  ac->mdct128_fn,   128, 1.0/128);
+            MDCT_INIT(ac->mdct1024, ac->mdct1024_fn, 1024, 1.0/1024);
+        }
+        goto init_usac_tcx;
+    }
+#endif
+
     MDCT_INIT(ac->mdct96,   ac->mdct96_fn,     96, 1.0/96);
     MDCT_INIT(ac->mdct120,  ac->mdct120_fn,   120, 1.0/120);
     MDCT_INIT(ac->mdct128,  ac->mdct128_fn,   128, 1.0/128);
@@ -1293,6 +1345,35 @@ static av_cold int init_dsp(AVCodecContext *avctx)
     ret = av_tx_init(&ac->mdct_ltp, &ac->mdct_ltp_fn, tx_type, 0, 1024, scalep, 0);
     if (ret < 0)
         return ret;
+
+#define TCX_FFT_INIT(s, fn, len)                                             \
+    ret = av_tx_init(&s, &fn, AV_TX_FLOAT_FFT, 0, len, NULL, AV_TX_INPLACE); \
+    if (ret < 0)                                                             \
+        return ret
+#if defined(FFMPEG_STM32H743_DRM_MONO)
+init_usac_tcx:
+    if (ac->oc[1].usac.core_frame_len == 768) {
+        TCX_FFT_INIT(ac->tcx_fft48,  ac->tcx_fft48_fn,   48);
+        TCX_FFT_INIT(ac->tcx_fft96,  ac->tcx_fft96_fn,   96);
+        TCX_FFT_INIT(ac->tcx_fft192, ac->tcx_fft192_fn, 192);
+        TCX_FFT_INIT(ac->tcx_fft384, ac->tcx_fft384_fn, 384);
+    } else {
+        TCX_FFT_INIT(ac->tcx_fft64,  ac->tcx_fft64_fn,   64);
+        TCX_FFT_INIT(ac->tcx_fft128, ac->tcx_fft128_fn, 128);
+        TCX_FFT_INIT(ac->tcx_fft256, ac->tcx_fft256_fn, 256);
+        TCX_FFT_INIT(ac->tcx_fft512, ac->tcx_fft512_fn, 512);
+    }
+#else
+    TCX_FFT_INIT(ac->tcx_fft48,  ac->tcx_fft48_fn,   48);
+    TCX_FFT_INIT(ac->tcx_fft64,  ac->tcx_fft64_fn,   64);
+    TCX_FFT_INIT(ac->tcx_fft96,  ac->tcx_fft96_fn,   96);
+    TCX_FFT_INIT(ac->tcx_fft128, ac->tcx_fft128_fn, 128);
+    TCX_FFT_INIT(ac->tcx_fft192, ac->tcx_fft192_fn, 192);
+    TCX_FFT_INIT(ac->tcx_fft256, ac->tcx_fft256_fn, 256);
+    TCX_FFT_INIT(ac->tcx_fft384, ac->tcx_fft384_fn, 384);
+    TCX_FFT_INIT(ac->tcx_fft512, ac->tcx_fft512_fn, 512);
+#endif
+#undef TCX_FFT_INIT
 
     return 0;
 }
@@ -1756,6 +1837,7 @@ int ff_aac_decode_tns(AACDecContext *ac, TemporalNoiseShaping *tns,
     return 0;
 }
 
+#if !defined(FFMPEG_MCU_DRM_MONO)
 /**
  * Decode Mid/Side data; reference: table 4.54.
  *
@@ -1776,6 +1858,7 @@ static void decode_mid_side_stereo(ChannelElement *cpe, GetBitContext *gb,
         memset(cpe->ms_mask, 1, max_idx * sizeof(cpe->ms_mask[0]));
     }
 }
+#endif
 
 static void decode_gain_control(SingleChannelElement * sce, GetBitContext * gb)
 {
@@ -1908,6 +1991,9 @@ fail:
  */
 static int decode_cpe(AACDecContext *ac, GetBitContext *gb, ChannelElement *cpe)
 {
+#if defined(FFMPEG_MCU_DRM_MONO)
+    return AVERROR_INVALIDDATA;
+#else
     int i, ret, common_window, ms_present = 0;
     int eld_syntax = ac->oc[1].m4ac.object_type == AOT_ER_AAC_ELD;
 
@@ -1945,6 +2031,7 @@ static int decode_cpe(AACDecContext *ac, GetBitContext *gb, ChannelElement *cpe)
 
     ac->dsp.apply_intensity_stereo(ac, cpe, ms_present);
     return 0;
+#endif
 }
 
 /**
@@ -2169,6 +2256,10 @@ static void spectral_to_sample(AACDecContext *ac, int samples)
     }
     for (type = 3; type >= 0; type--) {
         for (i = 0; i < MAX_ELEM_ID; i++) {
+#if defined(FFMPEG_MCU_DRM_MONO)
+            if (type == TYPE_CPE)
+                continue;
+#endif
             ChannelElement *che = ac->che[type][i];
             if (che && che->present) {
                 if (type <= TYPE_CPE)
@@ -2177,32 +2268,42 @@ static void spectral_to_sample(AACDecContext *ac, int samples)
                     if (che->ch[0].ics.predictor_present) {
                         if (che->ch[0].ics.ltp.present)
                             ac->dsp.apply_ltp(ac, &che->ch[0]);
+#if !defined(FFMPEG_MCU_DRM_MONO)
                         if (che->ch[1].ics.ltp.present && type == TYPE_CPE)
                             ac->dsp.apply_ltp(ac, &che->ch[1]);
+#endif
                     }
                 }
                 if (che->ch[0].tns.present)
                     ac->dsp.apply_tns(che->ch[0].coeffs,
                                       &che->ch[0].tns, &che->ch[0].ics, 1);
+#if !defined(FFMPEG_MCU_DRM_MONO)
                 if (che->ch[1].tns.present)
                     ac->dsp.apply_tns(che->ch[1].coeffs,
                                       &che->ch[1].tns, &che->ch[1].ics, 1);
+#endif
                 if (type <= TYPE_CPE)
                     apply_channel_coupling(ac, che, type, i, BETWEEN_TNS_AND_IMDCT, ac->dsp.apply_dependent_coupling);
                 if (type != TYPE_CCE || che->coup.coupling_point == AFTER_IMDCT) {
                     imdct_and_window(ac, &che->ch[0]);
                     if (ac->oc[1].m4ac.object_type == AOT_AAC_LTP)
                         ac->dsp.update_ltp(ac, &che->ch[0]);
+#if !defined(FFMPEG_MCU_DRM_MONO)
                     if (type == TYPE_CPE) {
                         imdct_and_window(ac, &che->ch[1]);
                         if (ac->oc[1].m4ac.object_type == AOT_AAC_LTP)
                             ac->dsp.update_ltp(ac, &che->ch[1]);
                     }
+#endif
                     if (ac->oc[1].m4ac.sbr > 0) {
+#if defined(FFMPEG_MCU_DRM_MONO)
+                        void *right = NULL;
+#else
+                        void *right = che->ch[1].output;
+#endif
                         ac->proc.sbr_apply(ac, che, type,
                                            ac->oc[1].m4ac.frame_length_short,
-                                           che->ch[0].output,
-                                           che->ch[1].output);
+                                           che->ch[0].output, right);
                     }
                 }
                 if (type <= TYPE_CCE)
@@ -2212,8 +2313,10 @@ static void spectral_to_sample(AACDecContext *ac, int samples)
             } else if (che) {
                 av_log(ac->avctx, AV_LOG_VERBOSE, "ChannelElement %d.%d missing \n", type, i);
                 memset(che->ch[0].output, 0, samples * sizeof(*che->ch[0].output));
+#if !defined(FFMPEG_MCU_DRM_MONO)
                 if (type == TYPE_CPE)
                     memset(che->ch[1].output, 0, samples * sizeof(*che->ch[1].output));
+#endif
             }
         }
     }
@@ -2657,6 +2760,12 @@ static int aac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     ac->frame = NULL;
     if (err < 0)
         return err;
+
+    /* A USAC packet is one complete access unit.  Trailing alignment/fill
+     * bits are part of that access unit and must not be presented to the
+     * decoder as a second AAC frame. */
+    if (ac->oc[1].m4ac.object_type == AOT_USAC)
+        return buf_size;
 
     buf_consumed = (get_bits_count(&gb) + 7) >> 3;
     for (buf_offset = buf_consumed; buf_offset < buf_size; buf_offset++)

@@ -190,7 +190,7 @@ endfunc
 function ff_sbr_hf_g_filt_neon, export=1
         ldr             r12, [sp]
         add             r1,  r1,  r12, lsl #3
-        mov             r12, #40*2*4
+        mov             r12, #78*2*4
         sub             r3,  r3,  #1
         vld2.32         {d2[],d3[]},[r2,:64]!
         vld1.32         {d0},     [r1,:64], r12

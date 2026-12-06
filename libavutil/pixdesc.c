@@ -200,6 +200,7 @@ void av_write_image_line(const uint16_t *src,
     av_write_image_line2(src, data, linesize, desc, x, y, c, w, 2);
 }
 
+#if !defined(FFMPEG_MCU_DRM_MONO)
 static const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
     [AV_PIX_FMT_YUV420P] = {
         .name = "yuv420p",
@@ -3296,6 +3297,11 @@ static const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         .flags = AV_PIX_FMT_FLAG_HWACCEL,
     },
 };
+#else
+/* Audio-only MCU builds never negotiate a video pixel format. Retain a
+ * bounded sentinel so generic option helpers fail safely if queried. */
+static const AVPixFmtDescriptor av_pix_fmt_descriptors[1] = {{ 0 }};
+#endif
 
 static const char * const color_range_names[] = {
     [AVCOL_RANGE_UNSPECIFIED] = "unknown",
@@ -3392,7 +3398,7 @@ static enum AVPixelFormat get_pix_fmt_internal(const char *name)
 {
     enum AVPixelFormat pix_fmt;
 
-    for (pix_fmt = 0; pix_fmt < AV_PIX_FMT_NB; pix_fmt++)
+    for (pix_fmt = 0; pix_fmt < FF_ARRAY_ELEMS(av_pix_fmt_descriptors); pix_fmt++)
         if (av_pix_fmt_descriptors[pix_fmt].name &&
             (!strcmp(av_pix_fmt_descriptors[pix_fmt].name, name) ||
              av_match_name(name, av_pix_fmt_descriptors[pix_fmt].alias)))
@@ -3403,7 +3409,7 @@ static enum AVPixelFormat get_pix_fmt_internal(const char *name)
 
 const char *av_get_pix_fmt_name(enum AVPixelFormat pix_fmt)
 {
-    return (unsigned)pix_fmt < AV_PIX_FMT_NB ?
+    return (unsigned)pix_fmt < FF_ARRAY_ELEMS(av_pix_fmt_descriptors) ?
         av_pix_fmt_descriptors[pix_fmt].name : NULL;
 }
 
@@ -3473,9 +3479,12 @@ char *av_get_pix_fmt_string(char *buf, int buf_size,
     if (pix_fmt < 0) {
        snprintf (buf, buf_size, "name" " nb_components" " nb_bits");
     } else {
-        const AVPixFmtDescriptor *pixdesc = &av_pix_fmt_descriptors[pix_fmt];
-        snprintf(buf, buf_size, "%-11s %7d %10d", pixdesc->name,
-                 pixdesc->nb_components, av_get_bits_per_pixel(pixdesc));
+        const AVPixFmtDescriptor *pixdesc = av_pix_fmt_desc_get(pix_fmt);
+        if (pixdesc && pixdesc->name)
+            snprintf(buf, buf_size, "%-11s %7d %10d", pixdesc->name,
+                     pixdesc->nb_components, av_get_bits_per_pixel(pixdesc));
+        else
+            snprintf(buf, buf_size, "unknown");
     }
 
     return buf;
@@ -3483,13 +3492,20 @@ char *av_get_pix_fmt_string(char *buf, int buf_size,
 
 const AVPixFmtDescriptor *av_pix_fmt_desc_get(enum AVPixelFormat pix_fmt)
 {
-    if (pix_fmt < 0 || pix_fmt >= AV_PIX_FMT_NB)
+#if defined(FFMPEG_MCU_DRM_MONO)
+    return NULL;
+#else
+    if (pix_fmt < 0 || pix_fmt >= FF_ARRAY_ELEMS(av_pix_fmt_descriptors))
         return NULL;
     return &av_pix_fmt_descriptors[pix_fmt];
+#endif
 }
 
 const AVPixFmtDescriptor *av_pix_fmt_desc_next(const AVPixFmtDescriptor *prev)
 {
+#if defined(FFMPEG_MCU_DRM_MONO)
+    return NULL;
+#else
     if (!prev)
         return &av_pix_fmt_descriptors[0];
     while (prev - av_pix_fmt_descriptors < FF_ARRAY_ELEMS(av_pix_fmt_descriptors) - 1) {
@@ -3498,6 +3514,7 @@ const AVPixFmtDescriptor *av_pix_fmt_desc_next(const AVPixFmtDescriptor *prev)
             return prev;
     }
     return NULL;
+#endif
 }
 
 enum AVPixelFormat av_pix_fmt_desc_get_id(const AVPixFmtDescriptor *desc)
@@ -3542,7 +3559,7 @@ enum AVPixelFormat av_pix_fmt_swap_endianness(enum AVPixelFormat pix_fmt)
     char name[16];
     int i;
 
-    if (!desc || strlen(desc->name) < 2)
+    if (!desc || !desc->name || strlen(desc->name) < 2)
         return AV_PIX_FMT_NONE;
     av_strlcpy(name, desc->name, sizeof(name));
     i = strlen(name) - 2;

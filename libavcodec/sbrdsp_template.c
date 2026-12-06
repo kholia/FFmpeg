@@ -24,6 +24,7 @@
 #include "libavutil/attributes_internal.h"
 #include "libavutil/mem_internal.h"
 
+#include "libavutil/mcu_profile.h"
 static void sbr_sum64x5_c(INTFLOAT *z)
 {
     int k;
@@ -33,7 +34,7 @@ static void sbr_sum64x5_c(INTFLOAT *z)
     }
 }
 
-static void sbr_qmf_deint_bfly_c(INTFLOAT *v, const INTFLOAT *src0, const INTFLOAT *src1)
+static FFMPEG_MCU_ITCM void sbr_qmf_deint_bfly_c(INTFLOAT *v, const INTFLOAT *src0, const INTFLOAT *src1)
 {
     int i;
     for (i = 0; i < 64; i++) {
@@ -47,14 +48,14 @@ static void sbr_qmf_deint_bfly_c(INTFLOAT *v, const INTFLOAT *src0, const INTFLO
     }
 }
 
-static void sbr_hf_apply_noise_0(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
+static FFMPEG_MCU_ITCM void sbr_hf_apply_noise_0(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
                                  const AAC_FLOAT *q_filt, int noise,
                                  int kx, int m_max)
 {
     sbr_hf_apply_noise(Y, s_m, q_filt, noise, (INTFLOAT)1.0, (INTFLOAT)0.0, m_max);
 }
 
-static void sbr_hf_apply_noise_1(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
+static FFMPEG_MCU_ITCM void sbr_hf_apply_noise_1(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
                                  const AAC_FLOAT *q_filt, int noise,
                                  int kx, int m_max)
 {
@@ -62,14 +63,14 @@ static void sbr_hf_apply_noise_1(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
     sbr_hf_apply_noise(Y, s_m, q_filt, noise, (INTFLOAT)0.0, phi_sign, m_max);
 }
 
-static void sbr_hf_apply_noise_2(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
+static FFMPEG_MCU_ITCM void sbr_hf_apply_noise_2(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
                                  const AAC_FLOAT *q_filt, int noise,
                                  int kx, int m_max)
 {
     sbr_hf_apply_noise(Y, s_m, q_filt, noise, (INTFLOAT)-1.0, (INTFLOAT)0.0, m_max);
 }
 
-static void sbr_hf_apply_noise_3(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
+static FFMPEG_MCU_ITCM void sbr_hf_apply_noise_3(INTFLOAT (*Y)[2], const AAC_FLOAT *s_m,
                                  const AAC_FLOAT *q_filt, int noise,
                                  int kx, int m_max)
 {

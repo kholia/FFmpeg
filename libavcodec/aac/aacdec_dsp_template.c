@@ -78,6 +78,7 @@ static void AAC_RENAME(dequant_scalefactors)(SingleChannelElement *sce)
     }
 }
 
+#if !defined(FFMPEG_MCU_DRM_MONO)
 /**
  * Mid/Side stereo decoding; reference: 4.6.8.1.3.
  */
@@ -154,6 +155,7 @@ static void AAC_RENAME(apply_intensity_stereo)(AACDecContext *ac,
         coef1 += ics->group_len[g] * 128;
     }
 }
+#endif
 
 /**
  * Decode Temporal Noise Shaping filter coefficients and apply all-pole filters; reference: 4.6.9.3.
@@ -538,6 +540,7 @@ static void AAC_RENAME(imdct_and_windowing_ld)(AACDecContext *ac, SingleChannelE
     memcpy(saved, buf + 256, 256 * sizeof(*saved));
 }
 
+#if !defined(FFMPEG_MCU_DRM_MONO)
 static void AAC_RENAME(imdct_and_windowing_eld)(AACDecContext *ac, SingleChannelElement *sce)
 {
     UINTFLOAT *in   = sce->AAC_RENAME(coeffs);
@@ -600,6 +603,7 @@ static void AAC_RENAME(imdct_and_windowing_eld)(AACDecContext *ac, SingleChannel
     memmove(saved + n, saved, 2 * n * sizeof(*saved));
     memcpy( saved,       buf,     n * sizeof(*saved));
 }
+#endif
 
 static void AAC_RENAME(clip_output)(AACDecContext *ac, ChannelElement *che,
                                     int type, int samples)
@@ -666,8 +670,10 @@ static av_cold void AAC_RENAME(aac_dsp_init)(AACDecDSP *aac_dsp)
 {
 #define SET(member) aac_dsp->member = AAC_RENAME(member)
     SET(dequant_scalefactors);
+#if !defined(FFMPEG_MCU_DRM_MONO)
     SET(apply_mid_side_stereo);
     SET(apply_intensity_stereo);
+#endif
     SET(apply_tns);
     SET(apply_ltp);
     SET(update_ltp);
@@ -678,7 +684,9 @@ static av_cold void AAC_RENAME(aac_dsp_init)(AACDecDSP *aac_dsp)
     SET(imdct_and_windowing_768);
     SET(imdct_and_windowing_960);
     SET(imdct_and_windowing_ld);
+#if !defined(FFMPEG_MCU_DRM_MONO)
     SET(imdct_and_windowing_eld);
+#endif
 
     SET(apply_dependent_coupling);
     SET(apply_independent_coupling);
