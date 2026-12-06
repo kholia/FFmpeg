@@ -816,7 +816,12 @@ static int decode_usac_scale_factors(AACDecContext *ac,
         for (int sfb = 0; sfb < ics->max_sfb; sfb++) {
             if (g || sfb)
                 offset_sf += get_vlc2(gb, ff_vlc_scalefactors, 7, 3) - SCALE_DIFF_ZERO;
-            if (offset_sf > 255U) {
+            /* USAC permits the differential chain to cross zero. Guard the
+             * actual dequantization-table domain instead of applying the
+             * legacy AAC 0..255 scalefactor-index restriction. */
+            if (offset_sf < -POW_SF2_ZERO + 100 ||
+                offset_sf >= (int)FF_ARRAY_ELEMS(ff_aac_pow2sf_tab) -
+                             POW_SF2_ZERO + 100) {
                 av_log(ac->avctx, AV_LOG_ERROR,
                        "Scalefactor (%d) out of range.\n", offset_sf);
                 return AVERROR_INVALIDDATA;
