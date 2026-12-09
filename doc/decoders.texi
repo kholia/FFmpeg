@@ -425,6 +425,21 @@ This decoder generates wave patterns according to predefined sequences. Its
 use is purely internal and the format of the data it accepts is not publicly
 documented.
 
+@section libamrwbplus
+
+External reference decoder for AMR-WB+ storage units as defined in
+3GPP TS 26.290. Requires version 1.2 or later of
+@uref{https://github.com/kholia/amr-wbp-plus, libamrwbplus} and its
+@code{amrwbplus} pkg-config module.
+The tested 1.2 revision is
+@uref{https://github.com/kholia/amr-wbp-plus/tree/76fc19e21d048bcf737bf50703c57280ec9f7b5a, 76fc19e21d04}.
+Configure with @code{--enable-libamrwbplus --enable-nonfree}.
+The library determines the decoded sample rate and channel layout
+according to the encoded mode and its decoder state.
+AMR-WB modes produce 16 kHz mono PCM. Fixed-rate AMR-WB+ modes
+produce 24 kHz mono or stereo PCM, while scaled AMR-WB+ modes
+produce 48 kHz stereo PCM, including for mono-coded input.
+
 @section libgsm
 
 libgsm decoder wrapper.

@@ -3633,6 +3633,14 @@ static const AVCodecDescriptor codec_descriptors[] = {
         .props     = AV_CODEC_PROP_INTRA_ONLY | AV_CODEC_PROP_LOSSY,
     },
 
+    {
+        .id        = AV_CODEC_ID_AMR_WB_PLUS,
+        .type      = AVMEDIA_TYPE_AUDIO,
+        .name      = "amr_wb_plus",
+        .long_name = NULL_IF_CONFIG_SMALL("AMR-WB+ (Extended Adaptive Multi-Rate Wideband)"),
+        .props     = AV_CODEC_PROP_LOSSY,
+    },
+
     /* subtitle codecs */
     {
         .id        = AV_CODEC_ID_DVD_SUBTITLE,

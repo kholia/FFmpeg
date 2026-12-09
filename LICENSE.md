@@ -125,3 +125,6 @@ unredistributable.
 The Fraunhofer FDK AAC and OpenSSL libraries are under licenses which are
 incompatible with the GPLv2 and v3. To the best of our knowledge, they are
 compatible with the LGPL.
+
+The libamrwbplus adapter wraps 3GPP reference code. FFmpeg requires
+`--enable-nonfree` when building with this library.
