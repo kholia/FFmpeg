@@ -1,10 +1,9 @@
 /*
- * Generate the AMR streams used by the DTX FATE tests.
+ * Generate AMR streams and an AMR-WB+ file for FATE.
  *
- * The storage format is a header plus one table-of-contents byte and the
- * payload of each frame (RFC 4867). These files are built from that layout
- * here, the same way audiogen builds its wave files, so the tests do not
- * need media from the fate-suite.
+ * The DTX streams use RFC 4867 storage. The AMR-WB+ file uses a 3GP
+ * sample entry with TS 26.290 storage units. Generating both here
+ * avoids a dependency on fate-suite media.
  *
  * Copyright (c) 2026 Jun Zhao
  *
@@ -251,6 +250,87 @@ static void gen_mute_resume(const char *path)
         die(path);
 }
 
+#define BE16(v) ((v) >> 8) & 0xff, (v) & 0xff
+#define BE32(v) BE16((v) >> 16), BE16(v)
+#define TAG(a, b, c, d) a, b, c, d
+#define BOX(size, a, b, c, d) BE32(size), TAG(a, b, c, d)
+#define MATRIX BE32(0x10000), BE32(0), BE32(0), \
+               BE32(0), BE32(0x10000), BE32(0), \
+               BE32(0), BE32(0), BE32(0x40000000)
+
+/* One 3GP sample with two mode-16 storage units at different ISFs. */
+static void gen_wbplus_3gp(const char *path)
+{
+    enum {
+        TIMESCALE = 72000,
+        DURATION = 9600, /* 5760 ticks at ISF 8, then 3840 at ISF 13. */
+        UNIT_SIZE = 2 + 4 * 26,
+        SAMPLE_SIZE = 2 * UNIT_SIZE,
+        CHUNK_OFFSET = 20 + 8, /* ftyp and mdat header */
+    };
+    static const uint8_t header[] = {
+        BOX(20, 'f', 't', 'y', 'p'), TAG('3', 'g', 'p', '6'), BE32(0),
+        TAG('3', 'g', 'p', '6'),
+        BOX(8 + SAMPLE_SIZE, 'm', 'd', 'a', 't'),
+    };
+    static const uint8_t media[SAMPLE_SIZE] = {
+        [0] = 16, [1] = 8, [UNIT_SIZE] = 16, [UNIT_SIZE + 1] = 13,
+    };
+    static const uint8_t moov[] = {
+        BOX(514, 'm', 'o', 'o', 'v'),
+          BOX(108, 'm', 'v', 'h', 'd'),
+            BE32(0), BE32(0), BE32(0), BE32(TIMESCALE), BE32(DURATION),
+            BE32(0x10000), BE16(0x100), BE16(0), BE32(0), BE32(0), MATRIX,
+            BE32(0), BE32(0), BE32(0), BE32(0), BE32(0), BE32(0), BE32(2),
+          BOX(398, 't', 'r', 'a', 'k'),
+            BOX(92, 't', 'k', 'h', 'd'),
+              BE32(7), BE32(0), BE32(0), BE32(1), BE32(0), BE32(DURATION),
+              BE32(0), BE32(0), BE16(0), BE16(0), BE16(0x100), BE16(0),
+              MATRIX, BE32(0), BE32(0),
+            BOX(298, 'm', 'd', 'i', 'a'),
+              BOX(32, 'm', 'd', 'h', 'd'),
+                BE32(0), BE32(0), BE32(0), BE32(TIMESCALE), BE32(DURATION),
+                BE16(0x55c4), BE16(0), /* und */
+              BOX(33, 'h', 'd', 'l', 'r'),
+                BE32(0), BE32(0), TAG('s', 'o', 'u', 'n'),
+                BE32(0), BE32(0), BE32(0), 0,
+              BOX(225, 'm', 'i', 'n', 'f'),
+                BOX(16, 's', 'm', 'h', 'd'), BE32(0), BE32(0),
+                BOX(36, 'd', 'i', 'n', 'f'),
+                  BOX(28, 'd', 'r', 'e', 'f'), BE32(0), BE32(1),
+                    BOX(12, 'u', 'r', 'l', ' '), BE32(1),
+                BOX(165, 's', 't', 'b', 'l'),
+                  BOX(65, 's', 't', 's', 'd'), BE32(0), BE32(1),
+                    BOX(49, 's', 'a', 'w', 'p'),
+                      BE32(0), BE16(0), BE16(1), BE32(0), BE32(0),
+                      BE16(2), BE16(16), BE32(0), BE16(32000), BE16(0),
+                      BOX(13, 'd', 'a', 'w', 'p'), TAG('T', 'E', 'S', 'T'), 1,
+                  BOX(24, 's', 't', 't', 's'),
+                    BE32(0), BE32(1), BE32(1), BE32(DURATION),
+                  BOX(28, 's', 't', 's', 'c'),
+                    BE32(0), BE32(1), BE32(1), BE32(1), BE32(1),
+                  BOX(20, 's', 't', 's', 'z'),
+                    BE32(0), BE32(SAMPLE_SIZE), BE32(1),
+                  BOX(20, 's', 't', 'c', 'o'), BE32(0), BE32(1), BE32(CHUNK_OFFSET),
+    };
+    FILE *f = open_out(path, "");
+
+    _Static_assert(sizeof(header) == CHUNK_OFFSET, "Incorrect 3GP chunk offset");
+    _Static_assert(sizeof(moov) == 514, "Incorrect moov box size");
+    if (fwrite(header, 1, sizeof(header), f) != sizeof(header) ||
+        fwrite(media, 1, sizeof(media), f) != sizeof(media) ||
+        fwrite(moov, 1, sizeof(moov), f) != sizeof(moov))
+        die(path);
+    if (fclose(f))
+        die(path);
+}
+
+#undef MATRIX
+#undef BOX
+#undef TAG
+#undef BE32
+#undef BE16
+
 /* One SID_UPDATE and 10 NO_DATA frames. 11 * 320 = 3520 samples. */
 static void gen_wb(const char *path)
 {
@@ -264,12 +344,60 @@ static void gen_wb(const char *path)
         die(path);
 }
 
+static void gen_wbplus(const char *path)
+{
+    /* FT 24 at ISF 8, encoded from a 440 Hz left tone and a silent right channel. */
+    static const uint8_t stereo_payload[4][31] = {
+        {
+            0x5e, 0x02, 0x08, 0x9c, 0xe8, 0x7c, 0x20, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x78, 0x40, 0x00, 0x83, 0x70, 0x42, 0xf0,
+        }, {
+            0x1b, 0x81, 0x94, 0x8d, 0x8d, 0x93, 0x00, 0x10,
+            0x00, 0x00, 0x3f, 0x5a, 0x0b, 0x82, 0xc0, 0x15,
+            0xe9, 0xf2, 0x53, 0xca, 0x55, 0x01, 0xbb, 0xa1,
+            0x78, 0x40, 0x00, 0x88, 0xe3, 0x4b, 0x7f,
+        }, {
+            0x9f, 0x9c, 0x7d, 0x23, 0x5f, 0x2e, 0x2e, 0x40,
+            0x50, 0xd2, 0x00, 0x25, 0x14, 0xf1, 0x07, 0xf7,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0xdf, 0x7f, 0xbf,
+            0x78, 0x60, 0x00, 0xd1, 0x05, 0x62, 0x80,
+        }, {
+            0x94, 0x99, 0x0c, 0x1b, 0xa7, 0x90, 0x22, 0xb0,
+            0x8c, 0x5e, 0x62, 0x03, 0xfe, 0xa0, 0x81, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x3b, 0xf7, 0xf7,
+            0x78, 0x60, 0x00, 0xe9, 0x10, 0x00, 0x00,
+        },
+    };
+    static const uint8_t isf[] = { 8, 2, 13 };
+    FILE *f = open_out(path, "");
+
+    for (size_t unit = 0; unit < sizeof(isf); unit++) {
+        for (unsigned tfi = 0; tfi < 4; tfi++) {
+            uint8_t frame[2 + sizeof(stereo_payload[0])] = {
+                unit ? 16 : 24, (uint8_t)((tfi << 6) | isf[unit]),
+            };
+            size_t size = unit ? 2 + 26 : sizeof(frame);
+
+            if (unit)
+                frame[size - 1] = (uint8_t)tfi;
+            else
+                memcpy(frame + 2, stereo_payload[tfi], sizeof(stereo_payload[tfi]));
+            if (fwrite(frame, 1, size, f) != size)
+                die(path);
+        }
+    }
+    if (fclose(f))
+        die(path);
+}
+
 int main(int argc, char **argv)
 {
     const char *base;
 
     if (argc != 2) {
-        fprintf(stderr, "usage: amrgen <output.amr>\n");
+        fprintf(stderr, "usage: amrgen <output>\n");
         return 1;
     }
 
@@ -288,8 +416,12 @@ int main(int argc, char **argv)
         gen_sid_after_nodata(argv[1]);
     else if (!strcmp(base, "amrnb-dtx-mute-resume.amr"))
         gen_mute_resume(argv[1]);
+    else if (!strcmp(base, "amrwbplus.3gp"))
+        gen_wbplus_3gp(argv[1]);
     else if (!strcmp(base, "amrwb-dtx.amr"))
         gen_wb(argv[1]);
+    else if (!strcmp(base, "amrwbplus.awb"))
+        gen_wbplus(argv[1]);
     else {
         fprintf(stderr, "amrgen: unknown stream '%s'\n", base);
         return 1;

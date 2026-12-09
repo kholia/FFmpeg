@@ -2842,6 +2842,9 @@ static int parameters_from_context(AVFormatContext *ic, AVCodecParameters *par,
      * given they may have been replaced by codec level values as read
      * internally by avformat_find_stream_info().
      */
+    /* AMR-WB+ signals a playback recommendation independently of decoded PCM. */
+    if (par->codec_id == AV_CODEC_ID_AMR_WB_PLUS && par_tmp->sample_rate > 0)
+        par->sample_rate = par_tmp->sample_rate;
     if (par_tmp->color_range != AVCOL_RANGE_UNSPECIFIED)
         par->color_range = par_tmp->color_range;
     if (par_tmp->color_primaries != AVCOL_PRI_UNSPECIFIED)

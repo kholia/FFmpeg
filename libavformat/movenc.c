@@ -1512,6 +1512,17 @@ static int mov_write_audio_config(AVFormatContext *s, AVIOContext *pb, MOVTrack 
     case AV_CODEC_ID_AMR_NB:
     case AV_CODEC_ID_AMR_WB:
         return ff_amr_write_config_atom(pb, track->par->codec_id, track->mode == MODE_MOV);
+    case AV_CODEC_ID_AMR_WB_PLUS:
+        /* AMRWPSpecificBox, 3GPP TS 26.244, 6.10. */
+        avio_wb32(pb, 13);
+        ffio_wfourcc(pb, "dawp");
+        if (track->extradata_size[track->last_stsd_index] == 5) {
+            avio_write(pb, track->extradata[track->last_stsd_index], 5);
+        } else {
+            ffio_wfourcc(pb, "FFMP");
+            avio_w8(pb, 0); /* decoder version */
+        }
+        return 0;
     case AV_CODEC_ID_AC3:            return mov_write_ac3_tag(s, pb, track);
     case AV_CODEC_ID_EAC3:           return mov_write_eac3_tag(s, pb, track);
     case AV_CODEC_ID_ALAC:           return mov_write_extradata_tag(pb, track);
@@ -1624,8 +1635,9 @@ static int mov_write_audio_tag(AVFormatContext *s, AVIOContext *pb, MOVMuxContex
             if (track->tag == MKTAG('i', 'a', 'm', 'f'))
                 avio_wb16(pb, 0);
             else if (track->par->codec_id == AV_CODEC_ID_AMR_NB ||
-                     track->par->codec_id == AV_CODEC_ID_AMR_WB)
-                avio_wb16(pb, 2); /* reserved, 3GPP TS 26.244, 6.5 */
+                     track->par->codec_id == AV_CODEC_ID_AMR_WB ||
+                     track->par->codec_id == AV_CODEC_ID_AMR_WB_PLUS)
+                avio_wb16(pb, 2); /* reserved, 3GPP TS 26.244, 6.5 and 6.9 */
             else
                 avio_wb16(pb, track->par->ch_layout.nb_channels);
             if (track->par->codec_id == AV_CODEC_ID_FLAC ||
@@ -6802,12 +6814,18 @@ static void mov_write_ftyp_tag_internal(AVIOContext *pb, AVFormatContext *s,
 {
     MOVMuxContext *mov = s->priv_data;
     int minor = 0x200;
+    int needs_3gp6 = has_h264;
+
+    if (mov->mode == MODE_3GP)
+        for (unsigned i = 0; i < s->nb_streams; i++)
+            if (s->streams[i]->codecpar->codec_id == AV_CODEC_ID_AMR_WB_PLUS)
+                needs_3gp6 = 1;
 
     if (mov->major_brand && strlen(mov->major_brand) >= 4)
         ffio_wfourcc(pb, mov->major_brand);
     else if (mov->mode == MODE_3GP) {
-        ffio_wfourcc(pb, has_h264 ? "3gp6"  : "3gp4");
-        minor =     has_h264 ?   0x100 :   0x200;
+        ffio_wfourcc(pb, needs_3gp6 ? "3gp6" : "3gp4");
+        minor =     needs_3gp6 ? 0x100 : 0x200;
     } else if (mov->mode == MODE_AVIF) {
         ffio_wfourcc(pb, mov->is_animated_avif ? "avis" : "avif");
         minor = 0;
@@ -9364,6 +9382,11 @@ static int mov_init_track(AVFormatContext *s, MOVTrack *track,
     if (track->language < 0)
         track->language = MOV_LANG_UND;
     track->mode = mov->mode;
+    if (st->codecpar->codec_id == AV_CODEC_ID_AMR_WB_PLUS &&
+        track->mode != MODE_3GP) {
+        av_log(s, AV_LOG_ERROR, "AMR-WB+ muxing is only supported in 3GP\n");
+        return AVERROR(EINVAL);
+    }
     if (track->mode == MODE_MP4 &&
         s->strict_std_compliance >= FF_COMPLIANCE_STRICT &&
         st->codecpar->codec_id == AV_CODEC_ID_MP3 &&
@@ -9509,6 +9532,11 @@ static int mov_init_track(AVFormatContext *s, MOVTrack *track,
                            (block_samples > 1 &&
                             ((track->mode == MODE_MOV && mov->flags & FF_MOV_FLAG_FRAGMENT) ||
                              mov_uses_sound_description_v2(track)));
+        if (par->codec_id == AV_CODEC_ID_AMR_WB_PLUS) {
+            /* TS 26.244, 6.9: independent of the playback sample rate. */
+            track->timescale = 72000;
+            track->audio_vbr = 1;
+        }
         if (track->mode != MODE_MOV &&
             track->par->codec_id == AV_CODEC_ID_MP3 && track->timescale < 16000) {
             if (s->strict_std_compliance >= FF_COMPLIANCE_NORMAL) {
@@ -10652,7 +10680,15 @@ static const AVCodecTag codec_3gp_tags[] = {
     { AV_CODEC_ID_MOV_TEXT, MKTAG('t','x','3','g') },
     { AV_CODEC_ID_NONE, 0 },
 };
-static const AVCodecTag *const codec_3gp_tags_list[] = { codec_3gp_tags, NULL };
+#if CONFIG_TGP_MUXER
+static const AVCodecTag codec_3gp_amrwbplus_tags[] = {
+    { AV_CODEC_ID_AMR_WB_PLUS, MKTAG('s','a','w','p') },
+    { AV_CODEC_ID_NONE, 0 },
+};
+static const AVCodecTag *const codec_3gp_tags_list[] = {
+    codec_3gp_tags, codec_3gp_amrwbplus_tags, NULL,
+};
+#endif
 #endif
 
 #define MP4_ONLY_TAG_COUNT 3
@@ -10773,6 +10809,19 @@ static const AVClass mov_avif_muxer_class = {
 #endif
 
 #if CONFIG_MOV_MUXER
+static const AVCodecTag *const mov_codec_tags[] = {
+    ff_codec_movvideo_tags, ff_codec_movaudio_tags, ff_codec_movsubtitle_tags, NULL,
+};
+
+static int mov_query_codec(enum AVCodecID codec_id, int std_compliance)
+{
+    unsigned int tag;
+
+    if (codec_id == AV_CODEC_ID_AMR_WB_PLUS)
+        return 0;
+    return av_codec_get_tag2(mov_codec_tags, codec_id, &tag);
+}
+
 const FFOutputFormat ff_mov_muxer = {
     .p.name            = "mov",
     .p.long_name       = NULL_IF_CONFIG_SMALL("QuickTime / MOV"),
@@ -10787,9 +10836,8 @@ const FFOutputFormat ff_mov_muxer = {
     .write_trailer     = mov_write_trailer,
     .deinit            = mov_free,
     .p.flags           = AVFMT_GLOBALHEADER | AVFMT_TS_NEGATIVE | AVFMT_VARIABLE_FPS,
-    .p.codec_tag       = (const AVCodecTag* const []){
-        ff_codec_movvideo_tags, ff_codec_movaudio_tags, ff_codec_movsubtitle_tags, 0
-    },
+    .p.codec_tag       = mov_codec_tags,
+    .query_codec       = mov_query_codec,
     .check_bitstream   = mov_check_bitstream,
     .p.priv_class      = &mov_isobmff_muxer_class,
     .flags_internal    = FF_OFMT_FLAG_ALLOW_FLUSH,
@@ -10873,7 +10921,7 @@ const FFOutputFormat ff_tg2_muxer = {
     .write_trailer     = mov_write_trailer,
     .deinit            = mov_free,
     .p.flags           = AVFMT_GLOBALHEADER | AVFMT_TS_NEGATIVE,
-    .p.codec_tag       = codec_3gp_tags_list,
+    .p.codec_tag       = (const AVCodecTag *const []){ codec_3gp_tags, NULL },
     .check_bitstream   = mov_check_bitstream,
     .p.priv_class      = &mov_isobmff_muxer_class,
     .flags_internal    = FF_OFMT_FLAG_ALLOW_FLUSH,

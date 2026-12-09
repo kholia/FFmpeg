@@ -1398,6 +1398,30 @@ fate-mov-stsd-v2-sample-rate-negative: CMD = run_with_patched_temp \
 fate-mov-stsd-v2-sample-rate-negative: CMP = grep
 fate-mov-stsd-v2-sample-rate-negative: REF = Invalid sample rate -1
 
+tests/data/fate/amrwbplus.3gp: TAG = GEN
+tests/data/fate/amrwbplus.3gp: tests/amrgen$(HOSTEXESUF) | tests/data/fate
+	$(M)./$< $@
+
+FATE_MOV_FFPROBE_GENERATED-$(call ALLYES, MOV_DEMUXER FILE_PROTOCOL) += fate-mov-amrwbplus-demux
+fate-mov-amrwbplus-demux: tests/data/fate/amrwbplus.3gp
+fate-mov-amrwbplus-demux: CMD = probe -nofind_stream_info -of compact \
+    -show_entries stream=codec_name,codec_tag_string,sample_rate,channels,time_base:packet=pts,duration,size \
+    $(TARGET_PATH)/tests/data/fate/amrwbplus.3gp
+
+FATE_MOV_FFPROBE_GENERATED-$(call ALLYES, MOV_DEMUXER LIBAMRWBPLUS_DECODER FILE_PROTOCOL) += fate-mov-amrwbplus-decode
+fate-mov-amrwbplus-decode: tests/data/fate/amrwbplus.3gp
+fate-mov-amrwbplus-decode: CMD = probe -of compact -show_entries frame=pts,best_effort_timestamp,duration,nb_samples,channels \
+    $(TARGET_PATH)/tests/data/fate/amrwbplus.3gp
+
+MOV_AMRWBPLUS_COPY_PROBE = ffprobe$(PROGSSUF)$(EXESUF) -v error -nofind_stream_info -of compact \
+    -show_data_hash CRC32 -show_entries stream=codec_name,codec_tag_string,sample_rate,channels,time_base,extradata_hash:packet=pts,dts,duration,size,data_hash
+
+FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, MOV_DEMUXER TGP_MUXER FILE_PROTOCOL) += fate-mov-amrwbplus-copy
+fate-mov-amrwbplus-copy: tests/data/fate/amrwbplus.3gp
+fate-mov-amrwbplus-copy: CMD = run_with_temp \
+    "$(FFMPEG) -nostdin -v error -i $(TARGET_PATH)/tests/data/fate/amrwbplus.3gp -map 0:a -c:a copy -f 3gp -y" \
+    "$(MOV_AMRWBPLUS_COPY_PROBE)" 3gp
+
 # Zero must stay accepted: mov_finalize_stsd_codec() then falls back to the
 # media timescale, which is 96000 here.
 fate-mov-stsd-v2-sample-rate-zero: CMD = run_with_patched_temp \
@@ -1870,6 +1894,7 @@ fate-mov-adpcm-ms-96k: CMD = transcode wav $(TARGET_PATH)/tests/data/mov-adpcm_m
 
 FATE_FFMPEG += $(FATE_MOV_FFMPEG-yes)
 FATE_FFMPEG_FFPROBE += $(FATE_MOV_FFMPEG_FFPROBE-yes)
+FATE_FFPROBE += $(FATE_MOV_FFPROBE_GENERATED-yes)
 
 fate-mov: $(FATE_MOV_FASTSTART)
 ifdef CONFIG_FFMPEG
@@ -1879,5 +1904,5 @@ fate-mov: $(FATE_MOV_FFMPEG_FFPROBE-yes) $(FATE_MOV_FFMPEG_FFPROBE_SAMPLES-yes)
 endif
 endif
 ifdef CONFIG_FFPROBE
-fate-mov: $(FATE_MOV_FFPROBE-yes)
+fate-mov: $(FATE_MOV_FFPROBE-yes) $(FATE_MOV_FFPROBE_GENERATED-yes)
 endif

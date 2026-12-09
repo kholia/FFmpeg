@@ -1057,6 +1057,12 @@ Demuxer for Quicktime File Format & ISO/IEC Base Media File Format (ISO/IEC 1449
 
 Registered extensions: mov, mp4, m4a, 3gp, 3g2, mj2, psp, m4b, ism, ismv, isma, f4v
 
+For AMR-WB+ in 3GP, the demuxer reports the playback rate stored in the
+sample entry. Older files may report 6464 Hz before decoding. The
+decoder determines the PCM sample rate and channel layout.
+AMR-WB+ packets can be copied to 3GP with @option{-c:a copy} without
+@code{libamrwbplus}; the muxer uses a 72 kHz track timescale.
+
 @subsection Options
 
 This demuxer accepts the following options:

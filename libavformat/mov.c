@@ -2873,6 +2873,20 @@ static int mov_read_glbl(MOVContext *c, AVIOContext *pb, MOVAtom atom)
     return 0;
 }
 
+static int mov_read_dawp(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+{
+    AVStream *st = get_curr_st(c);
+    int ret;
+
+    if (!st || st->codecpar->codec_id != AV_CODEC_ID_AMR_WB_PLUS)
+        return 0;
+    /* AMRWPSpecificBox payload: encoder vendor and decoder version. */
+    if (atom.size < 5)
+        return AVERROR_INVALIDDATA;
+    ret = ff_get_extradata(c->fc, st->codecpar, pb, 5);
+    return ret < 0 ? ret : 0;
+}
+
 static int mov_read_dvc1(MOVContext *c, AVIOContext *pb, MOVAtom atom)
 {
     AVStream *st;
@@ -3713,6 +3727,10 @@ static int mov_finalize_stsd_codec(MOVContext *c, AVIOContext *pb,
         st->codecpar->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_MONO;
         /* A 3GPP sample can hold several frames. */
         sti->need_parsing = AVSTREAM_PARSE_FULL;
+        break;
+    case AV_CODEC_ID_AMR_WB_PLUS:
+        /* The channel-count field in sawp is reserved and set to 2. */
+        av_channel_layout_uninit(&st->codecpar->ch_layout);
         break;
     case AV_CODEC_ID_MP2:
     case AV_CODEC_ID_MP3:
@@ -11305,6 +11323,7 @@ static const MOVParseTableEntry mov_default_parse_table[] = {
 { MKTAG('u','d','t','a'), mov_read_default },
 { MKTAG('w','a','v','e'), mov_read_wave },
 { MKTAG('e','s','d','s'), mov_read_esds },
+{ MKTAG('d','a','w','p'), mov_read_dawp },
 { MKTAG('d','a','c','3'), mov_read_dac3 }, /* AC-3 info */
 { MKTAG('d','e','c','3'), mov_read_dec3 }, /* EAC-3 info */
 { MKTAG('d','d','t','s'), mov_read_ddts }, /* DTS audio descriptor */
