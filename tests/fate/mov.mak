@@ -1422,6 +1422,12 @@ fate-mov-amrwbplus-copy: CMD = run_with_temp \
     "$(FFMPEG) -nostdin -v error -i $(TARGET_PATH)/tests/data/fate/amrwbplus.3gp -map 0:a -c:a copy -f 3gp -y" \
     "$(MOV_AMRWBPLUS_COPY_PROBE)" 3gp
 
+FATE_MOV_FFMPEG_FFPROBE-$(call ALLYES, AMRWBPLUS_DEMUXER MOV_DEMUXER TGP_MUXER FILE_PROTOCOL) += fate-mov-amrwbplus-raw-copy
+fate-mov-amrwbplus-raw-copy: tests/data/fate/amrwbplus.awb
+fate-mov-amrwbplus-raw-copy: CMD = run_with_temp \
+    "$(FFMPEG) -nostdin -v error -i $(TARGET_PATH)/tests/data/fate/amrwbplus.awb -map 0:a -c:a copy -f 3gp -y" \
+    "$(MOV_AMRWBPLUS_COPY_PROBE)" 3gp
+
 # Zero must stay accepted: mov_finalize_stsd_codec() then falls back to the
 # media timescale, which is 96000 here.
 fate-mov-stsd-v2-sample-rate-zero: CMD = run_with_patched_temp \

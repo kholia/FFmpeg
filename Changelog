@@ -24,6 +24,7 @@ version <next>:
 - FLAC muxing in MOV
 - FLAC configuration support in CAF
 - AMR-WB+ decoding through libamrwbplus
+- raw AMR-WB+ demuxer
 
 version 9.1:
 - ASTC image encoding and decoding via libastcenc, with .astc and KTX 1.0 muxers and demuxers

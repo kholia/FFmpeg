@@ -362,6 +362,33 @@ fate-demux-vpk-div0: CMD = printf "\040\113\120\126\126\120\000\370\004\000\073\
 fate-demux-vpk-div0: CMP = grep
 fate-demux-vpk-div0: REF = 80 channels
 
+tests/data/fate/amrwbplus.awb: TAG = GEN
+tests/data/fate/amrwbplus.awb: tests/amrgen$(HOSTEXESUF) | tests/data/fate
+	$(M)./$< $@
+
+FATE_FFPROBE-$(call ALLYES, AMRWBPLUS_DEMUXER FILE_PROTOCOL) += fate-amrwbplus-demux
+fate-amrwbplus-demux: tests/data/fate/amrwbplus.awb
+fate-amrwbplus-demux: CMD = probe -nofind_stream_info -of compact -show_data_hash CRC32 \
+                           -show_entries packet=pts,duration,size,pos,data_hash:stream=codec_name,time_base \
+                           $(TARGET_PATH)/tests/data/fate/amrwbplus.awb
+
+FATE_FFPROBE-$(call ALLYES, AMRWBPLUS_DEMUXER LIBAMRWBPLUS_DECODER FILE_PROTOCOL) += fate-amrwbplus-decode
+fate-amrwbplus-decode: tests/data/fate/amrwbplus.awb
+fate-amrwbplus-decode: CMD = probe -of compact -show_entries frame=pts,nb_samples,channels \
+                            $(TARGET_PATH)/tests/data/fate/amrwbplus.awb
+
+FATE_FFMPEG-$(call ALLYES, AMRWBPLUS_DEMUXER LIBAMRWBPLUS_DECODER FILE_PROTOCOL PIPE_PROTOCOL ASTATS_FILTER AMETADATA_FILTER PCM_S16LE_ENCODER NULL_MUXER) += fate-amrwbplus-stereo
+fate-amrwbplus-stereo: tests/data/fate/amrwbplus.awb
+# Check for the left tone and a much quieter right channel. Allow for
+# differences between the reference backends.
+fate-amrwbplus-stereo: CMD = levels=$$(ffmpeg -i $(TARGET_PATH)/tests/data/fate/amrwbplus.awb \
+    -af astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=none,ametadata=print:file=- \
+    -frames:a 1 -c:a pcm_s16le -f null -) && printf "%s\n" "$$levels" | awk -F= "\
+    /^lavfi\.astats\.1\.RMS_level=/ && left == \"\" { left = \$$2 } \
+    /^lavfi\.astats\.2\.RMS_level=/ && right == \"\" { right = \$$2 } \
+    END { exit !(left < -10 && left > -40 && right < left - 15 && right > -95) }"
+fate-amrwbplus-stereo: REF = /dev/null
+
 FATE_SAMPLES_DEMUX += $(FATE_SAMPLES_DEMUX-yes)
 FATE_SAMPLES_FFMPEG += $(FATE_SAMPLES_DEMUX)
 FATE_FFPROBE_DEMUX   += $(FATE_FFPROBE_DEMUX-yes)

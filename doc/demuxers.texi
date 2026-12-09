@@ -32,6 +32,26 @@ Raw Audio Data Transport Stream AAC demuxer.
 This demuxer is used to demux an ADTS input containing a single AAC stream
 alongwith any ID3v1/2 or APE tags in it.
 
+@section amrwbplus
+
+Raw AMR-WB+ transport interface demuxer for streams using the two-byte
+transport headers specified in 3GPP TS 26.290. It combines the four
+transport frames of each AMR-WB+ superframe into one packet. The
+demuxer requires payload data in all four frames of each superframe.
+Scaled transport frame erasures and erasures within a superframe are
+unsupported. The demuxer stops reading on invalid framing. Timestamp
+and byte seeking are unsupported.
+
+Fixed-rate frames (FT 0--13) require ISF zero. FT 14 and 15 are
+accepted only at ISF zero as AMR-WB DTX frames; decoding these frames
+requires a preceding AMR-WB mode. Other erasure configurations are
+unsupported.
+
+The format has no magic bytes and shares the @file{.awb} extension with
+AMR-WB. Use @option{-f amrwbplus} before the input for AMR-WB-only
+transport streams or short clips that cannot be detected automatically.
+Decoding requires the @code{libamrwbplus} decoder.
+
 @section apng
 
 Animated Portable Network Graphics demuxer.

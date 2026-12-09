@@ -747,6 +747,7 @@ library:
 @item raw AC-3                  @tab X @tab X
 @item raw AMR-NB                @tab   @tab X
 @item raw AMR-WB                @tab   @tab X
+@item raw AMR-WB+               @tab   @tab X
 @item raw APAC                  @tab   @tab X
 @item raw APV                   @tab X @tab X
 @item raw aptX                  @tab X @tab X
