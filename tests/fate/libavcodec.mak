@@ -1,3 +1,8 @@
+FATE_LIBAVCODEC-$(CONFIG_AAC_DECODER) += fate-aac-usac
+fate-aac-usac: libavcodec/tests/aac_usac$(EXESUF)
+fate-aac-usac: CMD = run libavcodec/tests/aac_usac$(EXESUF)
+fate-aac-usac: CMP = null
+
 FATE_LIBAVCODEC-$(CONFIG_AC3DSP) += fate-ac3-bit-allocation
 fate-ac3-bit-allocation: libavcodec/tests/ac3$(EXESUF)
 fate-ac3-bit-allocation: CMD = run libavcodec/tests/ac3$(EXESUF)

@@ -479,7 +479,9 @@ static int decode_usac_extension(AACDecContext *ac, AACUsacElemConfig *e,
     case ID_EXT_ELE_FILL:
         break; /* This is what the spec does */
     case ID_EXT_ELE_AUDIOPREROLL:
-        /* No configuration needed - fallthrough (len should be 0) */
+        /* Preserve the type so its embedded access units can be parsed. */
+        skip_bits_long(gb, 8 * ext_config_len);
+        break;
     default:
         skip_bits(gb, 8*ext_config_len);
         e->ext.type = ID_EXT_ELE_FILL;
@@ -576,6 +578,8 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
 
     if (!ac || ac->is_fixed)
         return AVERROR_PATCHWELCOME;
+
+    ac->audio_preroll_config_valid = 0;
 
     for (int i = 0; i < usac->nb_elems; i++)
         av_refstruct_unref(&usac->elems[i].ext.pl_buf);
@@ -2072,33 +2076,44 @@ static int decode_usac_core_coder(AACDecContext *ac, AACUSACConfig *usac,
 static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
 {
     int ret = 0;
-    GetBitContext gbc;
+    GetBitContext gbc, config_bits;
     OutputConfiguration *oc = &ac->oc[1];
     MPEG4AudioConfig *m4ac = &oc->m4ac;
     MPEG4AudioConfig m4ac_bak = oc->m4ac;
-    uint8_t temp_data[512];
+    uint8_t config_data[USAC_MAX_AUDIO_PREROLL_CONFIG + AV_INPUT_BUFFER_PADDING_SIZE] = { 0 };
+    uint8_t temp_data[512] = { 0 };
     uint8_t *tmp_buf = temp_data;
     size_t tmp_buf_size = sizeof(temp_data);
 
     av_unused int crossfade;
-    int num_preroll_frames;
+    int config_changed, num_preroll_frames;
 
     int config_len = get_escaped_value(gb, 4, 4, 8);
+    if (get_bits_left(gb) < 0 || config_len > USAC_MAX_AUDIO_PREROLL_CONFIG ||
+        config_len > get_bits_left(gb) / 8)
+        return AVERROR_INVALIDDATA;
 
+    config_bits = *gb;
+    for (int i = 0; i < config_len; i++)
+        config_data[i] = get_bits(&config_bits, 8);
+
+    config_changed = config_len &&
+                     (!ac->audio_preroll_config_valid ||
+                      config_len != ac->audio_preroll_config_len ||
+                      memcmp(config_data, ac->audio_preroll_config, config_len));
     /* Implementations are free to pad the config to any length, so use a
      * different reader for this. */
-    gbc = *gb;
-    ret = ff_aac_usac_config_decode(ac, ac->avctx, &gbc, oc, m4ac->chan_config);
-    if (ret < 0) {
-        *m4ac = m4ac_bak;
-        return ret;
+    if (config_changed) {
+        ret = init_get_bits8(&gbc, config_data, config_len);
+        if (ret < 0)
+            return ret;
+        ret = ff_aac_usac_config_decode(ac, ac->avctx, &gbc, oc,
+                                        m4ac->chan_config);
+        if (ret < 0 || get_bits_left(&gbc) < 0) {
+            *m4ac = m4ac_bak;
+            return ret < 0 ? ret : AVERROR_INVALIDDATA;
+        }
     }
-
-    /* 7.18.3.3 Bitrate adaption
-     * If configuration didn't change after applying preroll, continue
-     * without decoding it. */
-    if (!memcmp(m4ac, &m4ac_bak, sizeof(m4ac_bak)))
-        return 0;
 
     skip_bits_long(gb, config_len*8);
 
@@ -2106,25 +2121,45 @@ static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
     skip_bits1(gb); /* reserved */
     num_preroll_frames = get_escaped_value(gb, 2, 4, 0); /* numPreRollFrames */
 
+    if (get_bits_left(gb) < 0)
+        return AVERROR_INVALIDDATA;
+
     for (int i = 0; i < num_preroll_frames; i++) {
         int got_frame_ptr = 0;
         int au_len = get_escaped_value(gb, 16, 16, 0);
+        size_t required;
 
-        if (au_len*8 > tmp_buf_size) {
+        if (get_bits_left(gb) < 0 || !au_len || au_len > get_bits_left(gb) / 8) {
+            ret = AVERROR_INVALIDDATA;
+            break;
+        }
+
+        /* 7.18.3.3 Bitrate adaptation: a repeated configuration carries no
+         * decoder-state transition, but its embedded AUs still occupy the
+         * payload and must be consumed. */
+        if (!config_changed) {
+            skip_bits_long(gb, au_len * 8);
+            continue;
+        }
+
+        required = au_len + AV_INPUT_BUFFER_PADDING_SIZE;
+        if (required > tmp_buf_size) {
             uint8_t *tmp2;
             tmp_buf = tmp_buf == temp_data ? NULL : tmp_buf;
-            tmp2 = av_realloc_array(tmp_buf, au_len, 8);
+            tmp2 = av_realloc(tmp_buf, required);
             if (!tmp2) {
                 if (tmp_buf != temp_data)
                     av_free(tmp_buf);
                 return AVERROR(ENOMEM);
             }
             tmp_buf = tmp2;
+            tmp_buf_size = required;
         }
 
         /* Byte alignment is not guaranteed. */
         for (int j = 0; j < au_len; j++)
             tmp_buf[j] = get_bits(gb, 8);
+        memset(tmp_buf + au_len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
         ret = init_get_bits8(&gbc, tmp_buf, au_len);
         if (ret < 0)
@@ -2138,7 +2173,12 @@ static int parse_audio_preroll(AACDecContext *ac, GetBitContext *gb)
     if (tmp_buf != temp_data)
         av_free(tmp_buf);
 
-    return 0;
+    if (ret >= 0 && config_changed) {
+        memcpy(ac->audio_preroll_config, config_data, config_len);
+        ac->audio_preroll_config_len = config_len;
+        ac->audio_preroll_config_valid = 1;
+    }
+    return ret;
 }
 
 static int parse_ext_ele(AACDecContext *ac, AACUsacElemConfig *e,
@@ -2179,67 +2219,64 @@ static int parse_ext_ele(AACDecContext *ac, AACUsacElemConfig *e,
         return 0;
     }
 
-    if (pl_frag_start)
-        e->ext.pl_data_offset = 0;
-
-    /* If an extension starts and ends this packet, we can directly use it below.
-     * Otherwise, we have to copy it to a buffer and accumulate it. */
-    if (!(pl_frag_start && pl_frag_end)) {
-        /* Reallocate the data */
-        uint8_t *tmp_buf = av_refstruct_alloc_ext(e->ext.pl_data_offset + len,
-                                                  AV_REFSTRUCT_FLAG_NO_ZEROING,
-                                                  NULL, NULL);
-        if (!tmp_buf)
-            return AVERROR(ENOMEM);
-
-        /* Copy the data over only if we had saved data to begin with */
-        if (e->ext.pl_buf)
-            memcpy(tmp_buf, e->ext.pl_buf, e->ext.pl_data_offset);
-
+    if (pl_frag_start) {
         av_refstruct_unref(&e->ext.pl_buf);
-        e->ext.pl_buf = tmp_buf;
-
-        /* Readout data to a buffer */
-        for (int i = 0; i < len; i++)
-            e->ext.pl_buf[e->ext.pl_data_offset + i] = get_bits(gb, 8);
+        e->ext.pl_data_offset = 0;
     }
 
-    e->ext.pl_data_offset += len;
+    /* Only AudioPreRoll payloads are interpreted. */
+    if (e->ext.type != ID_EXT_ELE_AUDIOPREROLL) {
+        skip_bits_long(gb, 8 * len);
+        return 0;
+    }
+
+    if (!(pl_frag_start && pl_frag_end)) {
+        uint8_t *tmp_buf;
+        unsigned total;
+
+        if ((!pl_frag_start && !e->ext.pl_buf) ||
+            e->ext.pl_data_offset > INT_MAX / 8 - len)
+            return AVERROR_INVALIDDATA;
+        total = e->ext.pl_data_offset + len;
+        tmp_buf = av_refstruct_allocz(total + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!tmp_buf)
+            return AVERROR(ENOMEM);
+        if (e->ext.pl_buf)
+            memcpy(tmp_buf, e->ext.pl_buf, e->ext.pl_data_offset);
+        av_refstruct_unref(&e->ext.pl_buf);
+        e->ext.pl_buf = tmp_buf;
+        for (unsigned i = 0; i < len; i++)
+            tmp_buf[e->ext.pl_data_offset + i] = get_bits(gb, 8);
+        e->ext.pl_data_offset = total;
+    }
 
     if (pl_frag_end) {
-        int ret = 0;
-        int start_bits = get_bits_count(gb);
-        const int pl_len = e->ext.pl_data_offset;
-        GetBitContext *gb2 = gb;
+        uint8_t *payload = e->ext.pl_buf;
         GetBitContext gbc;
-        if (!(pl_frag_start && pl_frag_end)) {
-            ret = init_get_bits8(&gbc, e->ext.pl_buf, pl_len);
-            if (ret < 0)
+        int ret;
+
+        /* Configuration decoding may replace e and release its payload.
+         * Detach the buffer before parsing so the reader remains valid. */
+        e->ext.pl_buf = NULL;
+        if (payload) {
+            ret = init_get_bits8(&gbc, payload, e->ext.pl_data_offset);
+            e->ext.pl_data_offset = 0;
+            if (ret < 0) {
+                av_refstruct_unref(&payload);
                 return ret;
-
-            gb2 = &gbc;
+            }
+        } else {
+            gbc = *gb;
+            gbc.size_in_bits = get_bits_count(gb) + 8 * len;
+            gbc.size_in_bits_plus8 = gbc.size_in_bits + 8;
+            skip_bits_long(gb, 8 * len);
         }
-
-        switch (e->ext.type) {
-        case ID_EXT_ELE_FILL:
-            /* Filler elements have no usable payload */
-            break;
-        case ID_EXT_ELE_AUDIOPREROLL:
-            ret = parse_audio_preroll(ac, gb2);
-            break;
-        case ID_EXT_ELE_UNI_DRC:
-            /* uniDrcGain() payload: DRC is not applied, just consume the
-             * bits via skip_bits_long below. */
-            break;
-        default:
-            /* This should never happen */
-            av_assert0(0);
-        }
-        av_refstruct_unref(&e->ext.pl_buf);
+        ret = parse_audio_preroll(ac, &gbc);
+        av_refstruct_unref(&payload);
         if (ret < 0)
             return ret;
-
-        skip_bits_long(gb, pl_len*8 - (get_bits_count(gb) - start_bits));
+        if (get_bits_left(&gbc) < 0)
+            return AVERROR_INVALIDDATA;
     }
 
     return 0;

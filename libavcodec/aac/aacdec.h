@@ -670,6 +670,11 @@ struct AACDecContext {
     int warned_loudness_missing;
     uint8_t sbr_concealed;
 
+    /* Maximum escapedValue(4, 4, 8) configuration length in AudioPreRoll(). */
+#define USAC_MAX_AUDIO_PREROLL_CONFIG 285
+    uint8_t audio_preroll_config[USAC_MAX_AUDIO_PREROLL_CONFIG];
+    uint16_t audio_preroll_config_len;
+    uint8_t audio_preroll_config_valid;
 
     OutputConfiguration oc[2];
     int warned_num_aac_frames;
