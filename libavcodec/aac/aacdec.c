@@ -3099,10 +3099,8 @@ static int aac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
     if (err < 0)
         return err;
 
-    /* The 8:3 and 4:1 eSBR access units can contain trailing fill. */
-    if (ac->oc[1].m4ac.object_type == AOT_USAC &&
-        (ac->oc[1].usac.core_sbr_frame_len_idx == 2 ||
-         ac->oc[1].usac.core_sbr_frame_len_idx == 4))
+    /* A USAC packet contains one access unit, including trailing fill. */
+    if (ac->oc[1].m4ac.object_type == AOT_USAC)
         return buf_size;
 
     buf_consumed = (get_bits_count(&gb) + 7) >> 3;
