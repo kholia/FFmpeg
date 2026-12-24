@@ -545,10 +545,7 @@ int ff_aac_usac_reset_state(AACDecContext *ac, OutputConfiguration *oc)
                     ue->ldp.lsf_prev[k] = 375.0f * (k + 1);
                 ue->ldp.last_lpd_mode = -1;
 
-                if (j)
-                    ue->noise.seed = 0x10932;
-                else if (e->sbr.ratio == 2 || e->sbr.ratio == 4)
-                    ue->noise.seed = 0x3039;
+                ue->noise.seed = j ? 0x10932 : 0x3039;
             }
         }
     }
